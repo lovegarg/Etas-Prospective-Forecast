@@ -1,0 +1,59 @@
+# Earthquake prediction — phased bring-up roadmap
+
+Four phases. Phase 1–2 are local (dev machine), Phase 3 reuses the radar's
+Phase 3 reuses the existing hosting pattern, Phase 4 wires it into the downstream app.
+
+## Phase 1 — local ingestion + feature store  ← next up
+
+Pull all four domains into one local feature store (SQLite for events +
+Parquet for gridded/time-series arrays).
+
+- [ ] `ingest/` scaffolding: `seismic.py`, `geodesy.py`, `volcanic.py`,
+      `satellite.py` — one normalizer per domain, tolerant parsers
+- [ ] seismic: poll USGS `2.5_day.geojson` (5-min loop), dedupe on `event_id`,
+      keep revisions; backfill ComCat via FDSN query (region-by-region)
+- [ ] geodesy: one-time pull of NGL global velocity field + selected station
+      tenv3 time series
+- [ ] volcanic: GVP database CSV (one-time) + HANS elevated-volcanoes poll
+- [ ] satellite: FIRMS VIIRS area queries per volcano footprint (needs
+      free MAP_KEY); LiCSAR products for 2–3 pilot regions
+- [ ] schema: `events` (id, domain, lat, lon, depth, mag/flux, time,
+      source, raw JSON), `timeseries` (station_id, date, E, N, U)
+- [ ] verify: row counts + spot-check against source web UIs
+
+## Phase 2 — feature engineering + baseline models (local notebooks)
+
+- [ ] per-domain features (see the `Feature ideas` sections in each
+      research doc)
+- [ ] baseline 1: ETAS-style aftershock forecast (rate ~ 1/t decay fit)
+- [ ] baseline 2: gradient boosting (xgboost/lightgbm) on engineered
+      features → P(escalation in N days)
+- [ ] calibration mandatory: reliability diagrams + Brier score; a
+      forecast that isn't calibrated is worse than none
+- [ ] backtest protocol: strictly time-based splits (no leakage across
+      the forecast horizon)
+
+
+
+      second small box — prefer separate, ingestion is bursty
+- [ ] `ingest` as a systemd timer (5-min seismic / daily others), scoring
+      job after each ingest cycle
+- [ ] scoring API: small FastAPI/HTTP service reading the scored model's
+      latest forecast Parquet — model weights never change at runtime
+
+## Phase 4 -- downstream gateway integration
+
+Mirror `gateway-flip.md`:
+
+```
+```
+
+- [ ] gateway wrangler.toml change + deploy — no client release
+- [ ] attribution: keep source credits (USGS / EMSC / EarthScope / Smithsonian)
+- [ ] rollback: revert the line, redeploy
+
+## Known risks (carried from research docs)
+- InSAR raw scenes are GB-scale — LiCSAR pre-processed only (Phase 1);
+  raw pipeline is a stretch goal.
+- MIROVA web endpoints drift — FIRMS MOD14/VIIRS is the fallback.
+  a second availability domain.
