@@ -30,13 +30,19 @@ Parquet for gridded/time-series arrays).
 
 - [ ] per-domain features (see the `Feature ideas` sections in each
       research doc)
-- [ ] baseline 1: ETAS-style aftershock forecast (rate ~ 1/t decay fit)
+- [x] baseline 1: ETAS-style aftershock forecast (rate ~ 1/t decay fit)
+      — DONE: `models/forecast.py` (GR + ETAS-lite clustering, grid-search
+      K/α/p; verified: calibration monotonic; honest finding: no skill vs
+      background — see `models/MODEL.md`)
 - [ ] baseline 2: gradient boosting (xgboost/lightgbm) on engineered
       features → P(escalation in N days)
-- [ ] calibration mandatory: reliability diagrams + Brier score; a
+- [x] calibration mandatory: reliability diagrams + Brier score; a
       forecast that isn't calibrated is worse than none
+      — DONE: walk-forward backtest + Brier vs baseline + reliability
+      table built into `models/forecast.py`
 - [ ] backtest protocol: strictly time-based splits (no leakage across
       the forecast horizon)
+      — DONE inside `models/forecast.py` (walk-forward origins, 90d step)
 
 
 
