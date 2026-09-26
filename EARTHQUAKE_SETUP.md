@@ -13,8 +13,9 @@ Parquet for gridded/time-series arrays).
 - [x] seismic: poll USGS `2.5_day.geojson` (5-min loop), dedupe on `event_id`,
       keep revisions; backfill ComCat via FDSN query (region-by-region)
       — DONE: `ingest/seismic.py` (poll/dedupe/revisions/backfill verified live)
-- [ ] geodesy: one-time pull of NGL global velocity field + selected station
-      tenv3 time series
+- [x] geodesy: NGL station velocities via `.modfit` files (https; tenv3
+      paths are gone)
+      — DONE: `ingest/geodesy.py` (verified live: IISC/LHAZ/KIT3)
 - [x] volcanic: HANS elevated-volcanoes poll (notices + alert-transition history)
       — DONE: `ingest/volcanic.py`; GVP database CSV still a manual
       `--file`-style pull (verify export URL at integration time)
