@@ -21,7 +21,11 @@ Parquet for gridded/time-series arrays).
       `--file`-style pull (verify export URL at integration time)
 - [x] satellite: FIRMS VIIRS area queries per volcano footprint (MAP_KEY set)
       — DONE: `ingest/satellite.py` (3 sources, 6 pilot volcanoes, 25
-      hotspots verified live); LiCSAR products for 2–3 pilot regions still pending
+      hotspots verified live)
+- [x] InSAR: pre-processed interferograms — DONE: `ingest/insar.py`
+      (ASF ARIA GUNW; LiCSAR data paths unreachable, ARIA verified live:
+      200 products over Kilauea + Great Sitkin; download optional, NetCDF
+      displacement extraction deferred to Phase 2; Etna not ARIA-covered)
 - [ ] schema: `events` (id, domain, lat, lon, depth, mag/flux, time,
       source, raw JSON), `timeseries` (station_id, date, E, N, U)
 - [ ] verify: row counts + spot-check against source web UIs
