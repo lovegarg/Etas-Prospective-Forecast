@@ -10,8 +10,9 @@ Parquet for gridded/time-series arrays).
 
 - [ ] `ingest/` scaffolding: `seismic.py`, `geodesy.py`, `volcanic.py`,
       `satellite.py` — one normalizer per domain, tolerant parsers
-- [ ] seismic: poll USGS `2.5_day.geojson` (5-min loop), dedupe on `event_id`,
+- [x] seismic: poll USGS `2.5_day.geojson` (5-min loop), dedupe on `event_id`,
       keep revisions; backfill ComCat via FDSN query (region-by-region)
+      — DONE: `ingest/seismic.py` (poll/dedupe/revisions/backfill verified live)
 - [ ] geodesy: one-time pull of NGL global velocity field + selected station
       tenv3 time series
 - [ ] volcanic: GVP database CSV (one-time) + HANS elevated-volcanoes poll
