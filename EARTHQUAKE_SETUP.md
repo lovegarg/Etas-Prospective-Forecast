@@ -15,9 +15,12 @@ Parquet for gridded/time-series arrays).
       — DONE: `ingest/seismic.py` (poll/dedupe/revisions/backfill verified live)
 - [ ] geodesy: one-time pull of NGL global velocity field + selected station
       tenv3 time series
-- [ ] volcanic: GVP database CSV (one-time) + HANS elevated-volcanoes poll
-- [ ] satellite: FIRMS VIIRS area queries per volcano footprint (needs
-      free MAP_KEY); LiCSAR products for 2–3 pilot regions
+- [x] volcanic: HANS elevated-volcanoes poll (notices + alert-transition history)
+      — DONE: `ingest/volcanic.py`; GVP database CSV still a manual
+      `--file`-style pull (verify export URL at integration time)
+- [x] satellite: FIRMS VIIRS area queries per volcano footprint (MAP_KEY set)
+      — DONE: `ingest/satellite.py` (3 sources, 6 pilot volcanoes, 25
+      hotspots verified live); LiCSAR products for 2–3 pilot regions still pending
 - [ ] schema: `events` (id, domain, lat, lon, depth, mag/flux, time,
       source, raw JSON), `timeseries` (station_id, date, E, N, U)
 - [ ] verify: row counts + spot-check against source web UIs
