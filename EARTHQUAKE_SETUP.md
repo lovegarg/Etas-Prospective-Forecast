@@ -51,10 +51,22 @@ Parquet for gridded/time-series arrays).
 
 
       second small box — prefer separate, ingestion is bursty
-- [ ] `ingest` as a systemd timer (5-min seismic / daily others), scoring
+      — DONE: same box (`LiberWXR`, ap-hyderabad-1, 2 OCPU/12GB); quake
+      stack is stdlib-only (~100 MB RAM), coexists fine
+- [x] `ingest` as a systemd timer (5-min seismic / daily others), scoring
       job after each ingest cycle
-- [ ] scoring API: small FastAPI/HTTP service reading the scored model's
+      — DONE: `quakes-ingest.timer` every 15 min (`ingest/run_all.py`:
+      all polls + decluster + forecast snapshot); API never recomputes
+- [x] scoring API: small FastAPI/HTTP service reading the scored model's
       latest forecast Parquet — model weights never change at runtime
+      — DONE: `serve/quakes_api.py` (stdlib HTTP, zero deps, :8180) serving
+      the DB + `forecast.json` snapshot (chosen over FastAPI — nothing to
+      install, nothing to break on ARM64)
+      — VERIFIED live: HTTP 200, 50 events/24h, 42 hotspots, 200 InSAR,
+      Tohoku 1.9%, 3 volcano alerts
+
+clone anonymously) — `deploy_quakes.sh` documents the clone path for when
+push + public repo are in place.
 
 ## Phase 4 -- downstream gateway integration
 
