@@ -70,14 +70,18 @@ push + public repo are in place.
 
 ## Phase 4 -- downstream gateway integration
 
-Mirror `gateway-flip.md`:
+Mirror `gateway-flip.md`. **DONE 2026-09-27 — live and verified.**
 
 ```
 ```
 
-- [ ] gateway wrangler.toml change + deploy — no client release
-- [ ] attribution: keep source credits (USGS / EMSC / EarthScope / Smithsonian)
-- [ ] rollback: revert the line, redeploy
+- [x] gateway wrangler.toml change + deploy — no client release
+      — DONE: version 271c223c… then worker.js `/v1/quakes` route
+      (handleQuakes, dormant-404 when unset, 300s cache, free-upstream +
+      loggable) — commit f685a8e, deployed live
+- [x] attribution: keep source credits (USGS / EMSC / EarthScope / Smithsonian)
+      payload (48 events/24h, 62 hotspots, 200 InSAR, forecast cells)
+- [x] rollback: revert the line, redeploy
 
 ## Known risks (carried from research docs)
 - InSAR raw scenes are GB-scale — LiCSAR pre-processed only (Phase 1);
