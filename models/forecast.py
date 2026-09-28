@@ -43,10 +43,13 @@ def now_iso():
     return datetime.now(tz=timezone.utc).isoformat()
 
 
+MOMENT_TYPES = ("mww", "mwc", "mwb", "mwr", "mwb_mwr")
+
+
 def load_events(conn, min_mag):
-    q = "SELECT event_id, epoch_ms, lat, lon, mag FROM events WHERE mag IS NOT NULL AND epoch_ms IS NOT NULL AND mag >= ?"
-    return [(e, ms / 86400000.0 - EPOCH_OFFSET_DAYS, la, lo, m)
-            for e, ms, la, lo, m in conn.execute(q, (min_mag,))
+    q = "SELECT event_id, epoch_ms, lat, lon, mag, mag_type FROM events WHERE mag IS NOT NULL AND epoch_ms IS NOT NULL AND mag >= ?"
+    return [(e, ms / 86400000.0 - EPOCH_OFFSET_DAYS, la, lo, m, mt)
+            for e, ms, la, lo, m, mt in conn.execute(q, (min_mag,))
             if BBOX[0] <= la <= BBOX[1] and BBOX[2] <= lo <= BBOX[3]]
 
 
@@ -62,9 +65,11 @@ def cell_of(lat, lon, grid_deg):
     return (round(clat, 2), round(clon, 2))
 
 
-def fit_b(mags):
+def fit_b(mags, mag_types=None, min_n=30):
+    if mag_types is not None:
+        mags = [m for m, t in zip(mags, mag_types) if t in MOMENT_TYPES]
     n = len(mags)
-    if n < 30:
+    if n < min_n:
         return None
     mean_m = sum(mags) / n
     mc = min(mags)
@@ -156,14 +161,15 @@ def main():
     mc = args.mc or estimate_mc_maxc([r[0] for r in conn.execute("SELECT mag FROM events WHERE mag IS NOT NULL")])
     events = load_events(conn, mc)
     roles = load_roles(conn)
-    mainshocks = [(d, la, lo, m) for e, d, la, lo, m in events if roles.get(e, "mainshock") == "mainshock"]
+    mainshocks = [(d, la, lo, m) for e, d, la, lo, m, mt in events if roles.get(e, "mainshock") == "mainshock"]
+    types = [mt for e, d, la, lo, m, mt in events if roles.get(e, "mainshock") == "mainshock"]
     if len(mainshocks) < 30:
         print("fewer than 30 mainshocks — backfill more first", file=sys.stderr)
         raise SystemExit(1)
 
-    b = fit_b([m for _, _, _, m in mainshocks])
+    b = fit_b([m for _, _, _, m in mainshocks], types)
     print(f"== model setup ==\n")
-    print(f"  catalog: {len(events)} events >= Mc={mc:.2f}, {len(mainshocks)} mainshocks, b={b:.3f}")
+    print(f"  catalog: {len(events)} events >= Mc={mc:.2f}, {len(mainshocks)} mainshocks, b={b:.3f} (moment-tensor types only)")
     print(f"  target: P(M>={args.mstar} within {args.horizon:g}d), grid={args.grid} deg, window={args.window:g}d\n")
 
     params = (0.02, 1.0, 1.2)
