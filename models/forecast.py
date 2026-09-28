@@ -30,7 +30,9 @@ from geodata import EPOCH
 
 EPOCH_OFFSET_DAYS = EPOCH.timestamp() / 86400.0
 
-BBOX = (30.0, 46.0, 128.0, 146.0)
+BBOX = (-60.0, 70.0, -180.0, 180.0)   # global (excl. poles)
+
+BG_WINDOW_DAYS = 5.0 * 365.25   # climatology window: dense global backfill spans 5yr
 
 OMORI_K_GRID = [0.005, 0.01, 0.02, 0.05, 0.1]
 OMORI_ALPHA_GRID = [0.5, 1.0, 1.5]
@@ -208,7 +210,8 @@ def main():
     print()
 
     t_now = max(d for d, *_ in mainshocks)
-    lam_bg, _ = background_rate(mainshocks, args.grid, 14.0)
+    recent = [(d, la, lo, m) for d, la, lo, m in mainshocks if d >= t_now - BG_WINDOW_DAYS]
+    lam_bg, _ = background_rate(recent, args.grid, BG_WINDOW_DAYS / 365.25)
     lam_cl = omori_rate(mainshocks, args.grid, t_now, *params, args.window)
     fc = forecast_cells(b, lam_bg, lam_cl, args.mstar, mc, args.horizon)
     print(f"== current forecast: top-risk cells, P(M>={args.mstar} in {args.horizon:g}d) ==\n")
