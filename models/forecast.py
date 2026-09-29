@@ -26,6 +26,7 @@ Usage:
 """
 
 import argparse
+import json
 import math
 import sqlite3
 import sys
@@ -49,6 +50,10 @@ CLUSTER_BANDWIDTH_KM = 30.0                   # aftershock spatial spread
 DEG_KM = 111.19                               # km per degree (great-circle)
 REL_BINS = [0.0, 0.02, 0.05, 0.1, 0.2, 0.5, 1.01]
 MOMENT_TYPES = ("mww", "mwc", "mwb", "mwr", "mwb_mwr")
+AFT_MIN_MAG = 6.5                             # aftershock watch: mainshocks at/above
+AFT_WINDOW_DAYS = 90.0                        # ...and within this lookback
+AFT_HORIZON_DAYS = 7.0                        # ...get P(aftershock >= M-1 within this)
+CAL_FILE = Path(__file__).parent / "calibration.json"
 
 
 def now_iso():
@@ -309,6 +314,17 @@ def forecast_probs(expected):
     return {c: 1.0 - math.exp(-mu) for c, mu in expected.items()}
 
 
+def median_max_mag(lam_per_day, mc, b, horizon_days):
+    """Median of the max-magnitude distribution for a Poisson rate of >=Mc
+    events with a GR tail: solve exp(-lam*T*10^(-b*(M-mc))) = 0.5 for M.
+    Returns None when no >=Mc event is expected — the answer is then 'below
+    Mc with high confidence'."""
+    lam_T = lam_per_day * horizon_days
+    if lam_T <= 0.0 or not b:
+        return None
+    return mc - math.log10(math.log(2.0) / lam_T) / b
+
+
 # --------------------------------------------------------------------------- #
 # skill metrics: information gain (#4) + Brier (kept for calibration)          #
 # --------------------------------------------------------------------------- #
@@ -327,6 +343,53 @@ def brier(pairs):
     if not pairs:
         return None
     return sum((prob - y) ** 2 for prob, y in pairs) / len(pairs)
+
+
+# --------------------------------------------------------------------------- #
+# probability calibration: bin-wise isotonic map                               #
+# --------------------------------------------------------------------------- #
+def fit_calibration(pairs, n_bins=10):
+    """Bin-wise calibration map from (prob, observed) pairs, isotonic-smoothed
+    (pool-adjacent-violators) so it stays monotone. Returns [[p_model, p_cal]]
+    anchor points — apply_calibration() interpolates between them and clamps
+    outside. Rare high-probability forecasts are ~4-5x over-confident in the
+    raw Poisson output; this map corrects that empirically."""
+    if not pairs or len(pairs) < 100:
+        return None
+    pairs = sorted(pairs)
+    chunk = max(1, len(pairs) // n_bins)
+    blocks = []
+    for i in range(0, len(pairs), chunk):
+        b = pairs[i:i + chunk]
+        blocks.append([sum(p for p, _ in b) / len(b), sum(y for _, y in b) / len(b), len(b)])
+    i = 0
+    while i < len(blocks) - 1:
+        if blocks[i][1] > blocks[i + 1][1]:                    # violator: pool
+            w1, w2 = blocks[i][2], blocks[i + 1][2]
+            y = (blocks[i][1] * w1 + blocks[i + 1][1] * w2) / (w1 + w2)
+            blocks[i] = [blocks[i][0], y, w1 + w2]
+            del blocks[i + 1]
+            if i > 0:
+                i -= 1
+        else:
+            i += 1
+    return [[b[0], b[1]] for b in blocks]
+
+
+def apply_calibration(prob, cal):
+    """Piecewise-linear interpolation of the calibration map, clamped at ends."""
+    if not cal or prob is None:
+        return prob
+    if prob <= cal[0][0]:
+        return cal[0][1]
+    if prob >= cal[-1][0]:
+        return cal[-1][1]
+    for i in range(len(cal) - 1):
+        x0, y0 = cal[i]
+        x1, y1 = cal[i + 1]
+        if x0 <= prob <= x1:
+            return y0 + (prob - x0) * (y1 - y0) / (x1 - x0) if x1 > x0 else y1
+    return prob
 
 
 def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_days=30.0):
@@ -349,6 +412,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     ll_model = ll_bg = 0.0
     n_target = 0
     model_pairs, rel = [], {lb: [0, 0] for lb in REL_BINS[:-1]}
+    zs = []
     for t in origins:
         train = [e for e in events if e[1] < t]
         if len(train) < 50:
@@ -370,6 +434,10 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         n_target += sum(observed.values())
         ll_model += poisson_loglik(exp_model, observed)
         ll_bg += poisson_loglik(exp_bg, observed)
+        # N-test (Poisson z-score on total counts): detects count
+        # over/under-prediction that information gain can miss.
+        n_fc = sum(exp_model.values())
+        zs.append((sum(observed.values()) - n_fc) / math.sqrt(max(n_fc, 1e-9)))
         probs = forecast_probs(exp_model)
         for c, prob in probs.items():
             y = 1 if observed.get(c, 0) > 0 else 0
@@ -380,16 +448,59 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
                     rel[lb][1] += y
                     break
     ig = (ll_model - ll_bg) / n_target if n_target else None
+    # calibration: fit the map on the first half of origins (chronological),
+    # evaluate the calibrated Brier on the held-out second half — honest skill.
+    half = len(model_pairs) // 2
+    cal = fit_calibration(model_pairs[:half])
+    brier_raw = brier(model_pairs[half:])
+    brier_cal = brier([(apply_calibration(p, cal), y) for p, y in model_pairs[half:]])
     return {"ig_per_quake": ig, "ll_model": ll_model, "ll_bg": ll_bg,
-            "brier": brier(model_pairs), "reliability": rel,
+            "brier": brier(model_pairs), "brier_holdout_raw": brier_raw,
+            "brier_holdout_cal": brier_cal, "calibration": cal,
+            "n_z_mean": sum(zs) / len(zs) if zs else None,
+            "n_fail_frac": sum(1 for z in zs if abs(z) > 2) / len(zs) if zs else None,
+            "reliability": rel,
             "origins": len(origins), "n_target": n_target}
 
 
 # --------------------------------------------------------------------------- #
 # current forecast snapshot (used by ingest/run_all.py)                        #
 # --------------------------------------------------------------------------- #
-def current_forecast(events, mc, b, grid_deg, mstar, horizon_days, params=None):
-    """Fit (or reuse) ETAS, build the present-day forecast, return top cells."""
+def aftershock_watch(events, mc, b, params,
+                     min_mag=AFT_MIN_MAG, window_days=AFT_WINDOW_DAYS,
+                     horizon_days=AFT_HORIZON_DAYS, top_n=10):
+    """Computed aftershock watch (Båth's law made predictive): for each recent
+    M>=min_mag mainshock, P(at least one aftershock >= M-1 within horizon) via
+    the fitted Omori trigger rate integrated over the horizon and the GR
+    fraction of aftershocks above M-1."""
+    K, alpha, c, p = params["K"], params["alpha"], params["c"], params["p"]
+    t_now = events[-1][1]
+    q = 1.0 - p
+    out = []
+    for _, day, lat, lon, mag, _ in events:
+        if mag < min_mag or day < t_now - window_days:
+            continue
+        d_ago = t_now - day
+        # integrate the decaying trigger rate over the NEXT horizon days
+        # (i.e. [d_ago, d_ago+horizon] since the mainshock) — not [0, horizon],
+        # which would ignore Omori decay for sequences already in progress.
+        if abs(q) < 1e-9:
+            integ = math.log((d_ago + horizon_days + c) / (d_ago + c))
+        else:
+            integ = ((d_ago + horizon_days + c) ** q - (d_ago + c) ** q) / q
+        n_aft = K * math.exp(alpha * (mag - mc)) * integ
+        frac = p_ge(mag - 1.0, mc, b)
+        prob = 1.0 - math.exp(-n_aft * frac)
+        out.append({"lat": round(lat, 1), "lon": round(lon, 1), "mag": mag,
+                    "days_ago": round(d_ago, 1), "p_aft": round(prob, 4)})
+    return sorted(out, key=lambda x: -x["p_aft"])[:top_n]
+
+
+def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal=None):
+    """One MLE fit + one background/trigger build, forecasts at every horizon
+    in `horizons` (they share lam_bg/lam_cl — only the Poisson mean × horizon
+    differs). Returns (params, {horizon_label: [top cells]}) with calibrated
+    probabilities and the median max magnitude per cell."""
     mstar = max(mstar, mc)                       # can't forecast below completeness
     pr = params or fit_etas_mle(events, mc)
     if pr is None:
@@ -399,10 +510,17 @@ def current_forecast(events, mc, b, grid_deg, mstar, horizon_days, params=None):
     bg_window = [e for e in events if e[1] >= t_now - BG_WINDOW_DAYS]
     lam_bg = smoothed_background(bg_window, cells, pr["mu"])
     lam_cl = cluster_rate(events, cells, t_now, pr, mc)
-    exp = expected_counts(lam_bg, lam_cl, b, mstar, mc, horizon_days)
-    probs = forecast_probs(exp)
-    top = sorted(probs.items(), key=lambda kv: -kv[1])[:10]
-    return pr, [{"lat": c[0], "lon": c[1], "prob": round(pr_, 6)} for c, pr_ in top]
+    out = {}
+    for h in horizons:
+        exp = expected_counts(lam_bg, lam_cl, b, mstar, mc, h)
+        probs = forecast_probs(exp)
+        top = sorted(probs.items(), key=lambda kv: -kv[1])[:10]
+        out[h] = [{"lat": c[0], "lon": c[1],
+                   "prob": round(apply_calibration(p, cal), 6),
+                   "mmed": (round(median_max_mag(lam_bg.get(c, 0.0) + lam_cl.get(c, 0.0),
+                                                 mc, b, h), 2) or None)}
+                  for c, p in top]
+    return pr, out
 
 
 def main():
@@ -445,8 +563,13 @@ def main():
             print(f"  information gain / earthquake vs smoothed background : {bt['ig_per_quake']:+.4f} nats")
             print(f"    (> 0 means the ETAS clustering term adds real skill)")
         print(f"  Poisson logL  model / background : {bt['ll_model']:.1f} / {bt['ll_bg']:.1f}")
-        print(f"  Brier (calibration)              : {bt['brier']}\n")
-        print("  reliability (forecast bin -> observed frequency):\n")
+        print(f"  Brier (calibration)              : {bt['brier']}")
+        if bt.get("brier_holdout_raw") is not None:
+            print(f"  Brier  holdout raw / calibrated  : {bt['brier_holdout_raw']:.6f} / {bt['brier_holdout_cal']:.6f}"
+                  f"  (cal map fit on first half of origins)")
+        if bt.get("n_z_mean") is not None:
+            print(f"  N-test  mean z / |z|>2 fraction  : {bt['n_z_mean']:+.3f} / {bt['n_fail_frac'] * 100:.1f}%")
+        print("\n  reliability (forecast bin -> observed frequency):\n")
         print(f"    {'bin':>12}  {'n':>7}  {'observed':>9}")
         for k, lb in enumerate(REL_BINS[:-1]):
             n, hits = bt["reliability"][lb]
@@ -455,10 +578,36 @@ def main():
             print(f"    {lb:.2f}-{hi:.2f}  {n:7d}  {obs:9.3f}")
         print()
 
-    _, top = current_forecast(events, mc, b, args.grid, args.mstar, args.horizon, params=pr)
-    print(f"== current forecast: top cells, P(M>={args.mstar} in {args.horizon:g}d) ==\n")
-    for cell in top[:5]:
-        print(f"  ({cell['lat']:6.1f}, {cell['lon']:7.1f}):  {cell['prob'] * 100:6.2f}%")
+        if bt.get("calibration"):
+            CAL_FILE.write_text(json.dumps(
+                {"fitted_at": now_iso(), "mstar": args.mstar, "horizon_days": args.horizon,
+                 "n_pairs": bt["n_target"], "map": [[round(x, 6), round(y, 6)] for x, y in bt["calibration"]]},
+                indent=2))
+            print(f"  calibration map -> {CAL_FILE.name} ({len(bt['calibration'])} anchors)\n")
+
+    print("  building multi-horizon forecast...")
+    horizons = [1.0, 7.0, 30.0]
+    cal = None
+    if CAL_FILE.exists():
+        try:
+            cal = json.loads(CAL_FILE.read_text()).get("map")
+        except (json.JSONDecodeError, AttributeError):
+            cal = None
+    pr, by_hz = forecast_snapshot(events, mc, b, args.grid, args.mstar, horizons, params=pr, cal=cal)
+    watch = aftershock_watch(events, mc, b, pr)
+    for h in horizons:
+        label = f"{int(h)}d" if h >= 1 else f"{h * 24:g}h"
+        print(f"== current forecast: top cells, P(M>={args.mstar} in {label}) ==\n")
+        for cell in by_hz[h][:5]:
+            mm = cell["mmed"]
+            print(f"  ({cell['lat']:6.1f}, {cell['lon']:7.1f}):  {cell['prob'] * 100:6.2f}%"
+                  f"   E[Mmax] {mm if mm is not None else '—'}")
+        print()
+    print("== aftershock watch: P(aftershock >= M-1 in 7d), recent M>=6.5 mains ==\n")
+    if not watch:
+        print("  (none in the last 90d)")
+    for a in watch[:5]:
+        print(f"  M{a['mag']:.1f} · {a['days_ago']:5.1f}d ago · ({a['lat']:6.1f}, {a['lon']:7.1f}):  {a['p_aft'] * 100:5.1f}%")
 
 
 if __name__ == "__main__":
