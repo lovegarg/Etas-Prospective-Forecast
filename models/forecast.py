@@ -1151,7 +1151,9 @@ def main():
         SKILL_FILE.write_text(json.dumps(
             {"fitted_at": now_iso(), "mstar": args.mstar, "horizon_days": args.horizon,
              "grid_deg": args.grid, "origins": bt["origins"], "n_target": bt["n_target"],
-             "ig_per_quake": bt["ig_per_quake"], "n_z_mean": bt["n_z_mean"],
+             "ig_per_quake": bt["ig_per_quake"], "ig_holdout": bt.get("ig_holdout"),
+             "etas_weight": bt.get("etas_weight"), "recent_weight": bt.get("recent_weight"),
+             "n_z_mean": bt["n_z_mean"],
              "n_fail_frac": bt["n_fail_frac"], "brier_holdout_raw": bt.get("brier_holdout_raw"),
              "brier_holdout_cal": bt.get("brier_holdout_cal")}, indent=2))
         print(f"  skill summary -> {SKILL_FILE.name}\n")
