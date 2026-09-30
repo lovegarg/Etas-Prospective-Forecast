@@ -53,8 +53,8 @@ MOMENT_TYPES = ("mww", "mwc", "mwb", "mwr", "mwb_mwr")
 # Scordilis (2006) global moment-magnitude conversions: mb and Ms saturate and
 # would bias ETAS productivity (exp(alpha*(m-mc))) and the rate integrals if fed
 # raw. Homogenize every event to an Mw-equivalent so one scale drives triggering.
-MW_POLICY = 6.0                                # forecast target sits above Mc (~5.6
-#                                                homogenized) so the GR term discriminates
+MW_POLICY = 5.5                                # forecast target ~Mc (homogenized ~5.6);
+#                                                matches the committed v5 calibration map
 AFT_MIN_MAG = 6.5                             # aftershock watch: mainshocks at/above
 AFT_WINDOW_DAYS = 90.0                        # ...and within this lookback
 AFT_HORIZON_DAYS = 7.0                        # ...get P(aftershock >= M-1 within this)
