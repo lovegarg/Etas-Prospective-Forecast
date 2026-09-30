@@ -74,6 +74,12 @@ RECENT_BG_TAU = 30.0                          # ...exponential recency decay (Om
 REFINE_KM = 150.0                             # cells within this of a plate boundary use 0.5-deg cells
 COULOMB_MIN_MAG = 6.0                         # stress-lobe weighting for mainshocks at/above
 COULOMB_LOBE = 0.35                           # ...lobe amplitude (along-strike + perpendicular boost)
+B_ANOMALY_WINDOW_DAYS = 90.0                  # foreshock covariate: local b over the recent window
+B_ANOMALY_MIN_N = 8                           # ...needs this many events in a cell to judge
+B_ANOMALY_DROP_REF = 0.3                      # ...a b-drop of this much hits full boost
+B_ANOMALY_BOOST = 0.5                         # ...max ETAS-term multiplier (1 + boost)
+STACK_P_SCALE = 1e3                           # log10(1 + rate*scale) features for the ML stack
+STACK_P_CLIP = 1e-6                           # logit clip floor for the Poisson-prob feature
 
 # per-region b/Mc (name, lat0, lat1, lon0, lon1); regions with < 50 events fall
 # back to the global values. Tonga-Kermadec spans the dateline -> two entries.
@@ -251,6 +257,66 @@ def fit_regions(events, b_global, mc_global, min_n=50):
 
 
 CELL_PARAMS = {}
+
+
+def b_anomaly(events, i0, i1, grid_deg, t_now, b_region, mc_region, b_global, mc_global,
+              window_days=B_ANOMALY_WINDOW_DAYS, min_n=B_ANOMALY_MIN_N):
+    """Foreshock covariate: per-cell ETAS-term multiplier from the b-value
+    anomaly. Local b (Aki MLE) over the recent window in each cell vs its
+    regional b — b falls before mainshocks (a documented precursor), so cells
+    with a significant drop get up to 1+B_ANOMALY_BOOST on the clustering
+    rate. Cells with fewer than `min_n` recent events stay at 1.0."""
+    out = {}
+    t0 = t_now - window_days
+    cell_ev = {}
+    for i in range(i0, i1):
+        ev = events[i]
+        if ev[1] < t0:
+            continue
+        c = cell_of(ev[2], ev[3], grid_deg)
+        cell_ev.setdefault(c, []).append(ev[4])
+    for c, mags in cell_ev.items():
+        if len(mags) < min_n:
+            continue
+        rb, _ = cell_b_mc(c, b_global, b_region or {}, mc_region or {}, mc_global)
+        lb = fit_b(mags, None, min_n=min_n)
+        if lb is None:
+            continue
+        drop = rb - lb
+        if drop > 0:
+            out[c] = 1.0 + B_ANOMALY_BOOST * min(1.0, drop / B_ANOMALY_DROP_REF)
+    return out
+
+
+def nowcast(events, days=365.0, b_region=None, mc_global=None, b_global=1.0, mstar=None):
+    """Earthquake-deficit nowcast (Rundle-style, CSEP-adjacent): per region,
+    how many events one magnitude band up SHOULD have occurred given the
+    observed count at mstar (the GR expectation N_{m+0.5} = N_m * 10^(-b/2))
+    vs how many did. ratio < 1 = deficit (fewer large events than the small-
+    event rate implies — stress accumulating), > 1 = surplus. Regions with
+    fewer than 20 events at mstar are skipped."""
+    mstar = mstar if mstar is not None else (mc_global or 5.5)
+    t0 = events[-1][1] - days
+    obs = {}
+    for _, day, lat, lon, mag, _, _ in events:
+        if day < t0:
+            continue
+        rn = region_of(lat, lon) or "other"
+        o = obs.setdefault(rn, [0, 0])
+        if mag >= mstar:
+            o[0] += 1
+            if mag >= mstar + 0.5:
+                o[1] += 1
+    out = []
+    for rn, (n_at, n_up) in sorted(obs.items(), key=lambda kv: -kv[1][0]):
+        if n_at < 20:
+            continue
+        rb = (b_region or {}).get(rn, b_global)
+        exp_up = n_at * (10 ** (-rb * 0.5))
+        out.append({"region": rn, "n_obs": n_at, "n_one_up": n_up,
+                    "n_expected": round(exp_up, 1),
+                    "ratio": round(n_up / exp_up, 2) if exp_up > 0 else None})
+    return out
 
 
 def cell_b_mc(c, b_global, b_region, mc_region, mc_global):
@@ -757,20 +823,135 @@ def fit_calibration(pairs, n_bins=10, top_frac=0.005, top_bins=4):
     return [[b[0], b[1]] for b in blocks]
 
 
-def apply_calibration(prob, cal):
-    """Piecewise-linear interpolation of the calibration map, clamped at ends."""
+def apply_calibration(prob, cal, region_map=None, region=None):
+    """Piecewise-linear interpolation of the calibration map, clamped at ends.
+    Uses the per-region map when one exists for `region`, else the global."""
     if not cal or prob is None:
         return prob
-    if prob <= cal[0][0]:
-        return cal[0][1]
-    if prob >= cal[-1][0]:
-        return cal[-1][1]
-    for i in range(len(cal) - 1):
-        x0, y0 = cal[i]
-        x1, y1 = cal[i + 1]
+    m = cal
+    if region_map and region:
+        rm = region_map.get(region)
+        if rm:
+            m = rm
+    if prob <= m[0][0]:
+        return m[0][1]
+    if prob >= m[-1][0]:
+        return m[-1][1]
+    for i in range(len(m) - 1):
+        x0, y0 = m[i]
+        x1, y1 = m[i + 1]
         if x0 <= prob <= x1:
             return y0 + (prob - x0) * (y1 - y0) / (x1 - x0) if x1 > x0 else y1
     return prob
+
+
+def fit_calibration_regions(pairs_region, n_bins=10, top_frac=0.005, top_bins=4, min_pairs=100):
+    """Per-region calibration maps + the global fallback. pairs_region:
+    [(prob, y, region)]. Regions with < min_pairs pairs keep the global map.
+    The global map under-corrected region-specific bias; the per-region maps
+    sharpen exactly where the alert-driving high probabilities live."""
+    global_map = fit_calibration([(p, y) for p, y, _ in pairs_region], n_bins, top_frac, top_bins)
+    by_region = {}
+    for p, y, r in pairs_region:
+        if r:
+            by_region.setdefault(r, []).append((p, y))
+    regions = {}
+    for r, pairs in by_region.items():
+        if len(pairs) >= min_pairs:
+            m = fit_calibration(pairs, n_bins, top_frac, top_bins)
+            if m:
+                regions[r] = m
+    return global_map, regions
+
+
+def stack_features(p_pois, clim, rec, cl, b_anom_mult, fault_dist,
+                   p_scale=STACK_P_SCALE, p_clip=STACK_P_CLIP):
+    """Feature vector for the ML stacking layer (logistic regression):
+    [logit(clip(p_pois)), log10 rates at 3 scales, b-anomaly excess, fault
+    distance (0 = near boundary, 1 = far)]. All bounded so training stays sane."""
+    p = min(max(p_pois if p_pois else 0.0, p_clip), 1.0 - p_clip)
+    return (math.log(p / (1.0 - p)),
+            math.log10(1.0 + clim * p_scale),
+            math.log10(1.0 + rec * p_scale),
+            math.log10(1.0 + cl * p_scale),
+            (b_anom_mult or 1.0) - 1.0,
+            min(fault_dist if fault_dist is not None else 9999.0, 500.0) / 500.0)
+
+
+def _solve(A, b):
+    """Gaussian elimination with partial pivoting for a small dense system.
+    Returns None when singular."""
+    n = len(A)
+    M = [row[:] + [b[i]] for i, row in enumerate(A)]
+    for col in range(n):
+        piv = max(range(col, n), key=lambda r: abs(M[r][col]))
+        if abs(M[piv][col]) < 1e-12:
+            return None
+        M[col], M[piv] = M[piv], M[col]
+        pv = M[col][col]
+        for r in range(col + 1, n):
+            f = M[r][col] / pv
+            if f:
+                for c in range(col, n + 1):
+                    M[r][c] -= f * M[col][c]
+    x = [0.0] * n
+    for r in range(n - 1, -1, -1):
+        s = M[r][n] - sum(M[r][c] * x[c] for c in range(r + 1, n))
+        x[r] = s / M[r][r]
+    return x
+
+
+def fit_logit_stack(rows, n_iter=8, ridge=1e-4, max_rows=800_000):
+    """Logistic regression by IRLS (Newton-Raphson): the Hessian is only
+    (nf+1)^2 so each iteration costs O(n*nf^2) and converges in a handful of
+    steps where gradient descent needs hundreds (dependency-free). rows: list
+    of (y, features-tuple). Returns the weight vector [w0..wnf], or None."""
+    if len(rows) > max_rows:
+        stride = len(rows) // max_rows + 1
+        rows = rows[::stride]
+    n = len(rows)
+    if n < 500:
+        return None
+    nf = len(rows[0][1])
+    K = nf + 1
+    w = [0.0] * K
+    for _ in range(n_iter):
+        g = [0.0] * K
+        H = [[0.0] * K for _ in range(K)]
+        for y, f in rows:
+            z = w[0]
+            for k in range(nf):
+                z += w[k + 1] * f[k]
+            p = 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, z))))
+            wgt = max(p * (1.0 - p), 1e-10)
+            e = y - p
+            xf = (1.0,) + f
+            for i in range(K):
+                xfi = xf[i] * e
+                g[i] += xfi
+                Hi = H[i]
+                for j in range(i, K):
+                    Hi[j] += wgt * xf[i] * xf[j]
+        for i in range(K):
+            for j in range(i):
+                H[i][j] = H[j][i]
+            H[i][i] += ridge * n
+        dw = _solve(H, g)
+        if dw is None:
+            break
+        for k in range(K):
+            w[k] += dw[k]
+    return w
+
+
+def apply_logit_stack(w, feats):
+    """P(event) from the fitted stack weights + a feature vector."""
+    if not w:
+        return None
+    z = w[0]
+    for k, f in enumerate(feats):
+        z += w[k + 1] * f
+    return 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, z))))
 
 
 def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_days=30.0,
@@ -848,6 +1029,11 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
                                        kern=kern, fault_dists=fault_dists)
         lam_rec = recent_bg(events, r_idx, idx, cells, pr["mu"], kern=kern, t_now=t)
         lam_cl = cluster_rate(train, cells, t, pr, mc, kern=kern, bearings=bearings)
+        # foreshock covariate: boost the clustering rate in cells whose recent
+        # local b has dropped well below the regional b (b falls before mains)
+        b_anom = b_anomaly(events, r_idx, idx, grid_deg, t, b_region, mc_region, b, mc)
+        if b_anom:
+            lam_cl = {c: v * b_anom.get(c, 1.0) for c, v in lam_cl.items()}
         observed = {}
         for _, day, lat, lon, mag, _, _ in events:
             if t <= day < t + horizon_days and mag >= mstar:
@@ -901,8 +1087,10 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     # pass 2: final metrics at the fitted weights
     ll_model = ll_bg = 0.0
     n_target = 0
-    model_pairs, rel = [], {lb: [0, 0] for lb in REL_BINS[:-1]}
-    zs = []
+    model_pairs, pairs_region = [], []
+    rel = {lb: [0, 0] for lb in REL_BINS[:-1]}
+    zs, s_deltas, m_resids = [], [], []
+    s_pos = m_under = m_n = 0
     for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region in frames:
         exp_m, exp_bg = {}, {}
         for c in set(lam_clim) | set(lam_rec) | set(lam_cl):
@@ -924,9 +1112,35 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         n_fc = sum(exp_m.values())
         zs.append((sum(observed.values()) - n_fc) / math.sqrt(max(n_fc, 1e-9)))
         probs = forecast_probs(exp_m)
+        # S-test: multinomial LL of the observed counts under the model's
+        # normalized spatial rates vs the background's — isolates the spatial
+        # allocation skill (the IG mixes spatial + temporal).
+        tot_m = sum(exp_m.values())
+        tot_b = sum(exp_bg.values())
+        if tot_m > 0 and tot_b > 0 and observed:
+            ll_s_m = ll_s_b = 0.0
+            for c, n in observed.items():
+                pm = max(exp_m.get(c, 0.0) / tot_m, 1e-12)
+                pb = max(exp_bg.get(c, 0.0) / tot_b, 1e-12)
+                ll_s_m += n * math.log(pm)
+                ll_s_b += n * math.log(pb)
+            s_deltas.append(ll_s_m - ll_s_b)
+            s_pos += 1 if ll_s_m > ll_s_b else 0
+        # M-test: total-rate median max magnitude vs the observed max — detects
+        # magnitude-distribution (E[Mmax]) under-prediction.
+        obs_max = None
+        for _, day, lat, lon, mag, _, _ in events:
+            if t <= day < t + horizon_days and mag >= mstar and (obs_max is None or mag > obs_max):
+                obs_max = mag
+        med_max = median_max_mag(tot_m / horizon_days, mc, b, horizon_days)
+        if obs_max is not None and med_max is not None:
+            m_resids.append(obs_max - med_max)
+            m_n += 1
+            m_under += 1 if obs_max > med_max else 0
         for c, prob in probs.items():
             y = 1 if observed.get(c, 0) > 0 else 0
             model_pairs.append((prob, y))
+            pairs_region.append((prob, y, region_of(c[0], c[1])))
             for k, lb in enumerate(REL_BINS[:-1]):
                 if lb <= prob < REL_BINS[k + 1]:
                     rel[lb][0] += 1
@@ -934,17 +1148,59 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
                     break
     ig = (ll_model - ll_bg) / n_target if n_target else None
     ig_holdout = ig_proxy(s_honest, w_honest, frames[half:]) if params is None and half >= 10 else None
-    # calibration: the PUBLISHED map is fit on ALL pairs (the most recent data
-    # matters most live); the first-half-only fit evaluates the holdout honestly.
-    cal_full = fit_calibration(model_pairs)
-    half_pairs = len(model_pairs) // 2
-    cal_hold = fit_calibration(model_pairs[:half_pairs])
-    brier_raw = brier(model_pairs[half_pairs:])
-    brier_cal = brier([(apply_calibration(p, cal_hold), y) for p, y in model_pairs[half_pairs:]])
+
+    # ML stacking layer: features per cell from the rate components, logistic
+    # trained on the first half of origins, Brier-evaluated on the held-out
+    # second half against the raw Poisson on the same rows — honest comparison.
+    stack_w = brier_stack = brier_poiss = None
+    if params is None and half >= 10:
+
+        def stack_rows(subset):
+            rows = []
+            for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region in subset:
+                exp = {}
+                for c in set(lam_clim) | set(lam_rec) | set(lam_cl):
+                    rn = region_of(c[0], c[1])
+                    rb = (rn and b_region.get(rn)) or b
+                    rmc = (rn and mc_region.get(rn)) or mc
+                    frac = p_ge(mstar, rmc, rb)
+                    tot = (lam_clim.get(c, 0.0) + w_best * lam_rec.get(c, 0.0)
+                           + s_best * lam_cl.get(c, 0.0))
+                    if tot > 0:
+                        exp[c] = 1.0 - math.exp(-tot * frac * horizon_days)
+                for c, p_pois in exp.items():
+                    y = 1 if observed.get(c, 0) > 0 else 0
+                    fd = fault_dists.get(_fault_key(c)) if fault_dists else None
+                    rows.append((y, stack_features(p_pois, lam_clim.get(c, 0.0),
+                                                   lam_rec.get(c, 0.0),
+                                                   lam_cl.get(c, 0.0), None, fd)))
+            return rows
+
+        stack_w = fit_logit_stack(stack_rows(frames[:half]))
+        if stack_w:
+            eval_rows = stack_rows(frames[half:])
+            brier_stack = brier([(apply_logit_stack(stack_w, f), y) for y, f in eval_rows])
+            brier_poiss = brier([(1.0 / (1.0 + math.exp(-f[0])), y) for y, f in eval_rows])
+
+    # calibration: the PUBLISHED maps are fit on ALL pairs (the most recent
+    # data matters most live); the first-half-only fit evaluates the holdout
+    # honestly. Per-region maps sharpen where the alert-driving probs live.
+    cal_full, regions_full = fit_calibration_regions(pairs_region)
+    half_pairs = len(pairs_region) // 2
+    cal_hold, regions_hold = fit_calibration_regions(pairs_region[:half_pairs])
+    brier_raw = brier([(p, y) for p, y, _ in pairs_region[half_pairs:]])
+    brier_cal = brier([(apply_calibration(p, cal_hold, regions_hold, r), y)
+                       for p, y, r in pairs_region[half_pairs:]])
     return {"ig_per_quake": ig, "ig_holdout": ig_holdout, "ll_model": ll_model, "ll_bg": ll_bg,
             "brier": brier(model_pairs), "brier_holdout_raw": brier_raw,
-            "brier_holdout_cal": brier_cal, "calibration": cal_full,
+            "brier_holdout_cal": brier_cal, "calibration": cal_full, "regions": regions_full,
             "etas_weight": s_best, "recent_weight": w_best,
+            "stack_weights": stack_w, "brier_stack_holdout": brier_stack,
+            "brier_poiss_holdout": brier_poiss,
+            "s_test_mean": sum(s_deltas) / len(s_deltas) if s_deltas else None,
+            "s_test_pos_frac": s_pos / len(s_deltas) if s_deltas else None,
+            "m_test_mean": sum(m_resids) / len(m_resids) if m_resids else None,
+            "m_test_under_frac": m_under / m_n if m_n else None,
             "n_z_mean": sum(zs) / len(zs) if zs else None,
             "n_fail_frac": sum(1 for z in zs if abs(z) > 2) / len(zs) if zs else None,
             "reliability": rel,
@@ -1009,35 +1265,49 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
     kern = kernel_cache(events, cells, grid_deg)
     plates = load_plates()
     bearings = fault_bearings(events, plates) if plates else None
+    fault_dists = load_fault_dists()
+    cal_map = cal.get("map") if isinstance(cal, dict) else cal
+    regions_map = cal.get("regions") if isinstance(cal, dict) else None
+    stack_w = cal.get("stack_weights") if isinstance(cal, dict) else None
     s_w = etas_weight if etas_weight is not None else (
-        (cal.get("etas_weight") if isinstance(cal, dict) else None))
+        cal.get("etas_weight") if isinstance(cal, dict) else None)
     s_w = 1.0 if s_w is None else s_w
     w_rec = recent_weight if recent_weight is not None else (
-        (cal.get("recent_weight") if isinstance(cal, dict) else None))
+        cal.get("recent_weight") if isinstance(cal, dict) else None)
     w_rec = RECENT_BG_WEIGHT if w_rec is None else w_rec
     bg_window = [e for e in events if e[1] >= t_now - BG_WINDOW_DAYS]
     lam_clim = smoothed_background(bg_window, cells, pr["mu"], kern=kern,
-                                   fault_dists=load_fault_dists())
+                                   fault_dists=fault_dists)
     i0 = len(events)
     while i0 > 0 and events[i0 - 1][1] >= t_now - RECENT_BG_DAYS:
         i0 -= 1
     lam_rec = recent_bg(events, i0, len(events), cells, pr["mu"], kern=kern, t_now=t_now)
     lam_cl = cluster_rate(events, cells, t_now, pr, mc, kern=kern, bearings=bearings)
+    b_anom = b_anomaly(events, i0, len(events), grid_deg, t_now, b_region, mc_region, b, mc)
+    if b_anom:
+        lam_cl = {c: v * b_anom.get(c, 1.0) for c, v in lam_cl.items()}
     lam_bg_m = dict(lam_clim)
     for c, v in lam_rec.items():
         lam_bg_m[c] = lam_bg_m.get(c, 0.0) + w_rec * v
     lam_cl_s = {c: s_w * v for c, v in lam_cl.items()}
-    cal_map = cal if isinstance(cal, list) else None   # cal may carry the weights too
     out = {}
     for h in horizons:
         exp = expected_counts(lam_bg_m, lam_cl_s, b, mstar, mc, h, b_region, mc_region, mc)
         probs = forecast_probs(exp)
         top = sorted(probs.items(), key=lambda kv: -kv[1])[:10]
-        out[h] = [{"lat": c[0], "lon": c[1],
-                   "prob": round(apply_calibration(p, cal_map), 6),
-                   "mmed": (round(median_max_mag(lam_bg_m.get(c, 0.0) + lam_cl_s.get(c, 0.0),
-                                                 mc, b, h), 2) or None)}
-                  for c, p in top]
+        cells_out = []
+        for c, p in top:
+            fd = fault_dists.get(_fault_key(c)) if fault_dists else None
+            feats = stack_features(p, lam_bg_m.get(c, 0.0), lam_rec.get(c, 0.0),
+                                   lam_cl.get(c, 0.0), None, fd)
+            p_ml = apply_logit_stack(stack_w, feats) if stack_w else None
+            rn = region_of(c[0], c[1])
+            cells_out.append({"lat": c[0], "lon": c[1],
+                              "prob": round(apply_calibration(p, cal_map, regions_map, rn), 6),
+                              "prob_ml": round(p_ml, 6) if p_ml is not None else None,
+                              "mmed": (round(median_max_mag(lam_bg_m.get(c, 0.0) + lam_cl_s.get(c, 0.0),
+                                                            mc, b, h), 2) or None)})
+        out[h] = cells_out
     return pr, out
 
 
@@ -1143,9 +1413,13 @@ def main():
                  "n_pairs": bt["n_target"],
                  "etas_weight": bt.get("etas_weight", 1.0),
                  "recent_weight": bt.get("recent_weight", RECENT_BG_WEIGHT),
-                 "map": [[round(x, 6), round(y, 6)] for x, y in bt["calibration"]]},
+                 "map": [[round(x, 6), round(y, 6)] for x, y in bt["calibration"]],
+                 "regions": {r: [[round(x, 6), round(y, 6)] for x, y in m]
+                             for r, m in (bt.get("regions") or {}).items()}},
                 indent=2))
-            print(f"  calibration map -> {CAL_FILE.name} ({len(bt['calibration'])} anchors, fit on all pairs)\n")
+            n_regions = len(bt.get("regions") or {})
+            print(f"  calibration map -> {CAL_FILE.name} ({len(bt['calibration'])} anchors"
+                  f" + {n_regions} regional, fit on all pairs)\n")
         # skill.json: the walk-forward numbers the dashboard shows so users can
         # judge how much to trust a forecast (regenerated with the calibration map).
         SKILL_FILE.write_text(json.dumps(
@@ -1153,6 +1427,11 @@ def main():
              "grid_deg": args.grid, "origins": bt["origins"], "n_target": bt["n_target"],
              "ig_per_quake": bt["ig_per_quake"], "ig_holdout": bt.get("ig_holdout"),
              "etas_weight": bt.get("etas_weight"), "recent_weight": bt.get("recent_weight"),
+             "stack_weights": bt.get("stack_weights"),
+             "brier_stack_holdout": bt.get("brier_stack_holdout"),
+             "brier_poiss_holdout": bt.get("brier_poiss_holdout"),
+             "s_test_mean": bt.get("s_test_mean"), "s_test_pos_frac": bt.get("s_test_pos_frac"),
+             "m_test_mean": bt.get("m_test_mean"), "m_test_under_frac": bt.get("m_test_under_frac"),
              "n_z_mean": bt["n_z_mean"],
              "n_fail_frac": bt["n_fail_frac"], "brier_holdout_raw": bt.get("brier_holdout_raw"),
              "brier_holdout_cal": bt.get("brier_holdout_cal")}, indent=2))
@@ -1181,19 +1460,15 @@ def main():
     print("  building multi-horizon forecast...")
     horizons = [1.0, 7.0, 30.0]
     cal = None
-    s_w = None
-    w_rec = None
     if CAL_FILE.exists():
         try:
-            caldata = json.loads(CAL_FILE.read_text())
-            cal = caldata.get("map")
-            s_w = caldata.get("etas_weight")
-            w_rec = caldata.get("recent_weight")
-        except (json.JSONDecodeError, AttributeError):
+            cal = json.loads(CAL_FILE.read_text())   # map + regions + ensemble weights
+        except (json.JSONDecodeError, OSError):
             cal = None
     pr, by_hz = forecast_snapshot(events, mc, b, args.grid, args.mstar, horizons,
-                                  params=pr, cal=cal, etas_weight=s_w, recent_weight=w_rec)
+                                  params=pr, cal=cal)
     watch = aftershock_watch(events, mc, b, pr, b_region)
+    nowc = nowcast(events, days=365.0, b_region=b_region, mc_global=mc, b_global=b, mstar=5.5)
     for h in horizons:
         label = f"{int(h)}d" if h >= 1 else f"{h * 24:g}h"
         print(f"== current forecast: top cells, P(M>={args.mstar} in {label}) ==\n")
@@ -1207,6 +1482,12 @@ def main():
         print("  (none in the last 90d)")
     for a in watch[:5]:
         print(f"  M{a['mag']:.1f} · {a['days_ago']:5.1f}d ago · ({a['lat']:6.1f}, {a['lon']:7.1f}):  {a['p_aft'] * 100:5.1f}%")
+    print("\n== nowcast: earthquake deficit by region (last 365d, M>=5.5 -> M>=6.0) ==\n")
+    if not nowc:
+        print("  (no region with >=20 events)")
+    for n in nowc[:8]:
+        print(f"  {n['region']:16s} obs {n['n_obs']:4d}  expected M6+ {n['n_expected']:6.1f}"
+              f"  got {n['n_one_up']:3d}  ratio {n['ratio'] if n['ratio'] is not None else float('nan'):.2f}")
 
 
 if __name__ == "__main__":
