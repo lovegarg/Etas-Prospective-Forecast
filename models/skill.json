@@ -1,0 +1,13 @@
+{
+  "fitted_at": "2026-09-30T05:12:41.303909+00:00",
+  "mstar": 6.0,
+  "horizon_days": 7.0,
+  "grid_deg": 1.0,
+  "origins": 752,
+  "n_target": 2020,
+  "ig_per_quake": -0.1902793587633157,
+  "n_z_mean": -0.7330892938237362,
+  "n_fail_frac": 0.07712765957446809,
+  "brier_holdout_raw": 8.506503267205786e-05,
+  "brier_holdout_cal": 8.388260480479328e-05
+}
