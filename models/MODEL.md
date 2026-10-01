@@ -84,18 +84,21 @@ current top-risk cells (P(M>=6.0, 30d)):
 ## Usage
 
 ```bash
-python3 models/forecast.py                          # M>=6.0, 30d, full backtest
-python3 models/forecast.py --mstar 5.5 --horizon 7  # short horizon
-python3 models/forecast.py --grid 1.0 --window 60   # finer grid
-python3 models/forecast.py --no-grid-search         # fixed defaults, faster
+python3 models/forecast.py                          # M>=5.5, 7d, full backtest
+python3 models/forecast.py --mstar 5.8 --horizon 7  # short horizon
+python3 models/forecast.py --grid 1.0 --no-backtest # fixed params, fit + forecast only
+python3 models/forecast.py --bootstrap 50           # bootstrapped param uncertainty
 ```
 
 ## Caveats
-- The catalog has a **2024→2026 gap** (backfill ends 2024-01; live polls
-  resume 2026-09) — pass `--years 14`-style durations explicitly for rate
-  inference; walk-forward origins spanning the gap contribute noise.
-- Mc=5.10 (MAXC) mixes live-polled M2.5+ with backfilled M5+ — refit Mc
-  after a clean full backfill.
+- The old **2024→2026 catalog gap is closed**: the DB now holds 336/498/441
+  events for 2024/25/26 — comparable to other years — so walk-forward origins
+  spanning it no longer need to route around it.
+- Sub-5.5 coverage is still **patchy** (33-103/yr from rolling live polls,
+  zero in 2024-25), so rate inference is floored at the backfill stratum:
+  `homogenized_mc` clamps Mc at BACKFILL_MC=5.5 even when MAXC (pulled by
+  live M2.5+ polls) suggests lower — a stationary b/rate over an era with a
+  hole in it would bias everything.
 - Rare-event Brier is dominated by the many-zero cells — reliability
   bins with n<20 are noise; do not read them.
 - Cell-level forecasts assume within-cell homogeneity — 2° cells mix

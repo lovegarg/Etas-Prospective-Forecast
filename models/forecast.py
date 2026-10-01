@@ -55,6 +55,13 @@ MOMENT_TYPES = ("mww", "mwc", "mwb", "mwr", "mwb_mwr")
 # raw. Homogenize every event to an Mw-equivalent so one scale drives triggering.
 MW_POLICY = 5.5                                # forecast target ~Mc (homogenized ~5.6);
 #                                                matches the committed v5 calibration map
+MAG_BIN = 0.1                                  # catalog magnitude bin width (Utsu dm/2 correction in fit_b)
+BACKFILL_MC = 5.5                              # stratum complete since 1964 (backfill floor):
+#                                                rate inference must not open below it — the
+#                                                sub-5.5 events from rolling live polls are patchy
+#                                                (33-103/yr, zero in 2024-25), so a MAXC pulled
+#                                                under the floor by live M2.5+ polls would run
+#                                                rate inference over an era with a hole in it
 AFT_MIN_MAG = 6.5                             # aftershock watch: mainshocks at/above
 AFT_WINDOW_DAYS = 90.0                        # ...and within this lookback
 AFT_HORIZON_DAYS = 7.0                        # ...get P(aftershock >= M-1 within this)
@@ -65,8 +72,12 @@ DEEP_PRODUCTIVITY = 0.5                       # ...mainshocks trigger half as ma
 ANISO_RATIO = 2.5                             # aftershock kernel elongated along fault strike
 FAULT_CELLS_FILE = Path(__file__).parent.parent / "ingest" / "data" / "fault_cells.json"
 PLATES_FILE = Path(__file__).parent.parent / "ingest" / "data" / "plates_pb2002.json"
+STRAIN_CELLS_FILE = Path(__file__).parent.parent / "ingest" / "data" / "strain_cells.json"
 FAULT_DIST_KM = 150.0                         # background floor for cells within this of a plate boundary
 FAULT_FLOOR_FRAC = 0.5                        # ...floor = this fraction of the mean cell rate
+STRAIN_MIN_INV = 10.0                         # GPS strain-rate floor (Kreemer GSRM): cells with second
+STRAIN_FULL_INV = 50.0                        # invariant above this (nanostrain/yr) get a background floor,
+STRAIN_FLOOR_FRAC = 0.5                       # scaled linearly up to full at STRAIN_FULL_INV
 RECENT_BG_DAYS = 90.0                         # adaptive background: last 90d of seismicity
 RECENT_BG_WEIGHT = 0.25                       # default blend (fitted per backtest as recent_weight)
 RECENT_BG_KM = 50.0                           # ...sharper bandwidth than the climatology's
@@ -99,6 +110,24 @@ REGIONS_B = [
     ("solomon-vanuatu",  -15.0,  -5.0, 150.0, 170.0),
 ]
 
+# Kagan (1991, 2002) tapered-GR corner magnitudes per region: the seismic-moment
+# distribution decays exponentially past the corner, so a straight GR line
+# hard-extrapolated past M7.5 mis-states the M7-8 range that dominates the
+# M-test (overstates ridge/transform rates, understates subduction excess).
+# Subduction shows no corner below ~M8.7 (Kagan 2002); continental collision
+# hosts M8+; mixed transform/collision regimes sit lower. Unlisted areas
+# (mid-ocean ridges, oceanic transforms, diffuse interiors) fall back to the
+# whole-catalog corner.
+CORNER_MC_GLOBAL = 7.7        # whole-catalog corner (Kagan 2002)
+CORNER_MC_REGION = {
+    "japan-kuril": 8.7, "kamchatka": 8.7, "alaska-aleutian": 8.7,
+    "cascadia-calif": 8.7, "mexico-centam": 8.7, "south-america": 8.7,
+    "indonesia-phil": 8.7, "tonga-kermadec": 8.7, "tonga-kermadec-e": 8.7,
+    "solomon-vanuatu": 8.7,                    # circum-Pacific subduction
+    "himalaya": 8.0,                           # continental collision
+    "med-turkey": 7.5, "caribbean": 7.5,       # transform + subduction mixes
+}
+
 
 def now_iso():
     return datetime.now(tz=timezone.utc).isoformat()
@@ -123,11 +152,16 @@ def to_mw(mag, mag_type):
 
 def homogenized_mc(conn):
     """Mc (MAXC) computed on Mw-homogenized magnitudes of earthquakes only, so
-    the completeness threshold matches the scale the forecast runs on."""
+    the completeness threshold matches the scale the forecast runs on — floored
+    at the backfill stratum (BACKFILL_MC): the catalog is only complete to
+    ~5.5 across its full span (1964+ backfill), and the sub-5.5 events
+    sprinkled by rolling live polls are patchy (33-103/yr, zero in 2024-25),
+    so a MAXC pulled under the floor by live M2.5+ polls would run rate
+    inference over an era with a hole in it."""
     mags = [to_mw(m, mt) for m, mt in conn.execute(
         "SELECT mag, mag_type FROM events "
         "WHERE mag IS NOT NULL AND event_type = 'earthquake'")]
-    return estimate_mc_maxc(mags)
+    return max(estimate_mc_maxc(mags), BACKFILL_MC)
 
 
 def load_events(conn, min_mag):
@@ -201,7 +235,11 @@ def _refined_set():
 
 
 def fit_b(mags, mag_types=None, min_n=30):
-    """Gutenberg-Richter b-value (Aki MLE). Moment-tensor types only when given."""
+    """Gutenberg-Richter b-value: Aki (1965) MLE with the Utsu (1966) dm/2
+    rounding correction. Catalog magnitudes are binned to MAG_BIN, so the
+    effective threshold sits half a bin below the smallest reported magnitude;
+    plain Aki biases b high and thins the large-event tail. Moment-tensor
+    types only when given."""
     if mag_types is not None:
         mags = [m for m, t in zip(mags, mag_types) if t in MOMENT_TYPES]
     n = len(mags)
@@ -211,15 +249,35 @@ def fit_b(mags, mag_types=None, min_n=30):
     mc = min(mags)
     if mean_m - mc <= 0.05:
         return None
-    return math.log10(math.e) / (mean_m - mc)
+    return math.log10(math.e) / (mean_m - (mc - MAG_BIN / 2.0))
 
 
-def p_ge(mstar, mc, b):
-    """GR fraction of events at/above mstar given completeness mc. Capped at 1:
-    targeting below Mc is undefined, so callers clamp mstar >= mc."""
+def p_ge(mstar, mc, b, corner=None):
+    """Tapered Gutenberg-Richter (Kagan) fraction of events at/above mstar given
+    completeness mc: straight GR 10^(-b*(m-mc)) up to the corner magnitude, then
+    exponential decay in MOMENT space past it (M ∝ 10^(1.5 m)). `corner` is the
+    per-regime corner magnitude (region_corner); None falls back to the global
+    corner. Capped at 1: targeting below Mc is undefined, so callers clamp
+    mstar >= mc."""
     if not b:
         return 0.0
-    return min(1.0, 10 ** (-b * (mstar - mc)))
+    dm = mstar - mc
+    if dm <= 0.0:
+        return 1.0
+    p = 10 ** (-b * dm)
+    if corner is None:
+        corner = CORNER_MC_GLOBAL
+    # (M - M_t)/M_c in moment space: moment ratio 10^(1.5 dm) scaled by the
+    # corner-moment ratio 10^(1.5 (mc - corner))
+    expo = (10 ** (1.5 * dm) - 1.0) * 10 ** (1.5 * (mc - corner))
+    return min(1.0, p * math.exp(-expo))
+
+
+def region_corner(rn):
+    """Tapered-GR corner magnitude for a region (Kagan 2002); unlisted areas
+    (mid-ocean ridges, oceanic transforms, diffuse interiors) fall back to the
+    whole-catalog corner."""
+    return (rn and CORNER_MC_REGION.get(rn)) or CORNER_MC_GLOBAL
 
 
 def _km(lat1, lon1, lat2, lon2):
@@ -278,7 +336,7 @@ def b_anomaly(events, i0, i1, grid_deg, t_now, b_region, mc_region, b_global, mc
     for c, mags in cell_ev.items():
         if len(mags) < min_n:
             continue
-        rb, _ = cell_b_mc(c, b_global, b_region or {}, mc_region or {}, mc_global)
+        rb, _, _ = cell_b_mc(c, b_global, b_region or {}, mc_region or {}, mc_global)
         lb = fit_b(mags, None, min_n=min_n)
         if lb is None:
             continue
@@ -320,13 +378,14 @@ def nowcast(events, days=365.0, b_region=None, mc_global=None, b_global=1.0, mst
 
 
 def cell_b_mc(c, b_global, b_region, mc_region, mc_global):
-    """Cached (b, Mc) for a cell from its region, falling back to global."""
+    """Cached (b, Mc, corner-Mc) for a cell from its region, falling back to
+    global."""
     cp = CELL_PARAMS.get(c)
     if cp is None:
         rn = region_of(c[0], c[1])
         rb = (rn and b_region.get(rn)) or b_global
         rmc = (rn and mc_region.get(rn)) or mc_global
-        cp = (rb, rmc)
+        cp = (rb, rmc, region_corner(rn))
         CELL_PARAMS[c] = cp
     return cp
 
@@ -343,6 +402,16 @@ def load_fault_dists():
     """{cell: dist_km} from ingest/faults.py's precomputed table, if present."""
     try:
         d = json.loads(FAULT_CELLS_FILE.read_text())
+        return {(c[0], c[1]): c[2] for c in d.get("cells", [])}
+    except (OSError, json.JSONDecodeError, IndexError, TypeError):
+        return None
+
+
+def load_strain_cells():
+    """{cell: second-invariant nstrain/yr} from ingest/strain.py's precomputed
+    GSRM table, if present."""
+    try:
+        d = json.loads(STRAIN_CELLS_FILE.read_text())
         return {(c[0], c[1]): c[2] for c in d.get("cells", [])}
     except (OSError, json.JSONDecodeError, IndexError, TypeError):
         return None
@@ -469,6 +538,9 @@ def etas_loglik(times, mags, mc, t0, t1, mu, K, alpha, c, p):
     n = len(times)
     om1 = 1.0 - p
     ll = 0.0
+    # per-event productivity weights: alpha is fixed within a likelihood call,
+    # so hoist exp(alpha*(m-mc)) out of the per-pair loop (~2x the hot path)
+    E = [math.exp(alpha * (m - mc)) for m in mags]
     # intensity term: sum over events inside the fitting window
     j_start = 0
     for i in range(n):
@@ -482,7 +554,7 @@ def etas_loglik(times, mags, mc, t0, t1, mu, K, alpha, c, p):
             dt = ti - times[j]
             if dt <= 0:
                 continue
-            lam += K * math.exp(alpha * (mags[j] - mc)) * (dt + c) ** (-p)
+            lam += K * E[j] * (dt + c) ** (-p)
         if lam <= 0:
             return -math.inf
         ll += math.log(lam)
@@ -499,7 +571,7 @@ def etas_loglik(times, mags, mc, t0, t1, mu, K, alpha, c, p):
             h = math.log(a) - math.log(bnd)
         else:
             h = (a ** om1 - bnd ** om1) / om1
-        integ += K * math.exp(alpha * (mags[j] - mc)) * h
+        integ += K * E[j] * h
     return ll - integ
 
 
@@ -561,8 +633,12 @@ def fit_etas_mle(events, mc, t0=None, t1=None):
 
     def neg(x):
         lmu, lK, alpha, lc, lp = x
-        val = etas_loglik(times, mags, mc, t0, t1,
-                          math.exp(lmu), math.exp(lK), alpha, math.exp(lc), math.exp(lp))
+        try:
+            val = etas_loglik(times, mags, mc, t0, t1,
+                              math.exp(lmu), math.exp(lK), alpha, math.exp(lc), math.exp(lp))
+        except OverflowError:
+            # unbounded alpha from a bad simplex point must not kill the run
+            return 1e18
         return -val if math.isfinite(val) else 1e18
 
     x0 = [math.log(mu0), math.log(0.01), 1.0, math.log(0.02), math.log(1.1)]
@@ -572,6 +648,130 @@ def fit_etas_mle(events, mc, t0=None, t1=None):
     return {"mu": math.exp(lmu), "K": math.exp(lK), "alpha": alpha,
             "c": math.exp(lc), "p": math.exp(lp), "loglik": -fbest,
             "t0": t0, "t1": t1, "n": len(times)}
+
+
+def fit_region_k(train, mc, params, window_days=MLE_FIT_DAYS, min_pairs=200,
+                 n_passes=2, n_golden=40):
+    """Per-region ETAS productivity K_r by coordinate ascent: with (mu, alpha,
+    c, p) held at the global fit, the log-likelihood is affine in each K_r
+    (log of an affine rate minus an affine penalty — concave, so
+    golden-section is valid) evaluated on precomputed per-trigger productivity
+    weights. A single global K cannot fit Tohoku-style aftershock storms and
+    stable interiors at once. Runs on the same recent window as the MLE (cost:
+    the trigger-weight matrix is O(n*k) once per fit); regions with too few
+    triggering pairs keep the global K. Returns {region_name: K_r}."""
+    K = params["K"]
+    alpha, c, p, mu = params["alpha"], params["c"], params["p"], params["mu"]
+    t1 = train[-1][1]
+    fit_ev = [e for e in train if e[1] >= t1 - window_days]
+    if len(fit_ev) < 200:
+        return {}
+    n = len(fit_ev)
+    t0 = fit_ev[0][1]
+    span = max(1.0, t1 - t0)
+    times = [e[1] for e in fit_ev]
+    regs = [region_of(e[2], e[3]) for e in fit_ev]
+    r_names = sorted({r for r in regs if r})
+    r_idx = {r: i for i, r in enumerate(r_names)}
+    nr = len(r_names)
+    if nr == 0:
+        return {}
+    A = [[0.0] * nr for _ in range(n)]           # trigger weight at event i from region r
+    G = [0.0] * n                                # ...from unregioned triggers (global K, fixed)
+    B = [0.0] * nr                               # per-region productivity integral (closed-form Omori)
+    pairs = [0] * nr
+    om1 = 1.0 - p
+    E = [math.exp(alpha * (e[4] - mc)) for e in fit_ev]   # hoisted per-event weights
+    j_start = 0
+    for i in range(n):
+        ti = times[i]
+        while times[j_start] < ti - TRIG_WINDOW_DAYS:
+            j_start += 1
+        Ai = A[i]
+        gi = 0.0
+        for j in range(j_start, i):
+            dt = ti - times[j]
+            if dt <= 0:
+                continue
+            w = E[j] * (dt + c) ** (-p)
+            rj = r_idx.get(regs[j])
+            if rj is None:
+                gi += w
+            else:
+                Ai[rj] += w
+                pairs[rj] += 1
+        G[i] = gi
+    for j in range(n):
+        tj = times[j]
+        a = t1 - tj + c
+        bnd = max(t0, tj) - tj + c
+        h = math.log(a) - math.log(bnd) if p == 1.0 else (a ** om1 - bnd ** om1) / om1
+        rj = r_idx.get(regs[j])
+        if rj is not None:
+            B[rj] += E[j] * h
+    active = {r_names[i] for i in range(nr) if pairs[i] >= min_pairs}
+    if not active:
+        return {}
+    gr = (math.sqrt(5.0) - 1.0) / 2.0
+    k = [K] * nr
+    for _ in range(n_passes):
+        for ri in range(nr):
+            if r_names[ri] not in active:
+                continue
+            base = [mu + G[i] + sum(k[r] * A[i][r] for r in range(nr) if r != ri)
+                    for i in range(n)]
+            Ai = [A[i][ri] for i in range(n)]
+
+            def f(kr):
+                s = 0.0
+                for i in range(n):
+                    v = base[i] + kr * Ai[i]
+                    s += math.log(v if v > 1e-300 else 1e-300)
+                return s - kr * B[ri]
+
+            lo, hi = 0.02 * K, 10.0 * K
+            x1 = hi - gr * (hi - lo)
+            x2 = lo + gr * (hi - lo)
+            f1, f2 = f(x1), f(x2)
+            for _ in range(n_golden):
+                if f1 < f2:
+                    lo, x1, f1 = x1, x2, f2
+                    x2 = lo + gr * (hi - lo)
+                    f2 = f(x2)
+                else:
+                    hi, x2, f2 = x2, x1, f1
+                    x1 = hi - gr * (hi - lo)
+                    f1 = f(x1)
+            k[ri] = 0.5 * (lo + hi)
+    return {r_names[i]: k[i] for i in range(nr) if r_names[i] in active}
+
+
+def background_rate_full(train, mc, params):
+    """Full-history background rate via the rate-balance identity: observed
+    rate over the train span minus the mean trigger rate (per-region K,
+    closed-form Omori integral — O(n), no per-pair cost). The MLE mu on a
+    3-yr window is noisy; the long-term rate anchors the background
+    climatology. Floored at 5% of the observed rate so a trigger-dominated
+    window cannot zero the background."""
+    if len(train) < 2:
+        return params["mu"]
+    t0, t1 = train[0][1], train[-1][1]
+    span = t1 - t0
+    if span <= 0:
+        return params["mu"]
+    K = params["K"]
+    alpha, c, p = params["alpha"], params["c"], params["p"]
+    k_region = params.get("K_region") or {}
+    om1 = 1.0 - p
+    lam_trig = 0.0
+    for _, d, lat, lon, m, _, _ in train:
+        kr = (k_region.get(region_of(lat, lon)) if k_region else None) or K
+        a = t1 - d + c
+        bnd = max(t0, d) - d + c
+        h = math.log(a) - math.log(bnd) if p == 1.0 else (a ** om1 - bnd ** om1) / om1
+        lam_trig += kr * math.exp(alpha * (m - mc)) * h
+    lam_obs = len(train) / span
+    return max(0.05 * lam_obs, lam_obs - lam_trig / span)
 
 
 # --------------------------------------------------------------------------- #
@@ -596,11 +796,14 @@ def _fault_key(c):
     return (round(clat, 2), round(clon, 2))
 
 
-def smoothed_background(events, cells, mu_per_day, bw_km=BG_BANDWIDTH_KM, kern=None, fault_dists=None):
+def smoothed_background(events, cells, mu_per_day, bw_km=BG_BANDWIDTH_KM, kern=None, fault_dists=None,
+                        strain_cells=None):
     """Distribute the region background rate mu_per_day (events/day, all >= Mc)
     across cells by Gaussian KDE of past seismicity. Cache-accelerated when
     `kern` (per-event [(cell, dx_km, dy_km)]) is given; optional plate-boundary
-    floor for near-boundary cells. Returns rate/day per cell."""
+    floor for near-boundary cells and GPS strain-rate floor (Kreemer GSRM) for
+    high-deformation cells — both catch quiet-but-hazardous regions the M>=5.5
+    backfill under-records. Returns rate/day per cell."""
     two_h2 = 2.0 * bw_km * bw_km
     w = {}
     if kern is not None:
@@ -628,6 +831,12 @@ def smoothed_background(events, cells, mu_per_day, bw_km=BG_BANDWIDTH_KM, kern=N
             fd = fault_dists.get(_fault_key(c))
             if fd is not None and fd <= FAULT_DIST_KM:
                 lam[c] = max(lam[c], floor)
+    if strain_cells:
+        floor = STRAIN_FLOOR_FRAC * mu_per_day / max(len(cells), 1)
+        for c in lam:
+            inv = strain_cells.get(_fault_key(c))
+            if inv is not None and inv >= STRAIN_MIN_INV:
+                lam[c] = max(lam[c], floor * min(1.0, inv / STRAIN_FULL_INV))
     return lam
 
 
@@ -676,6 +885,7 @@ def cluster_rate(events, cells, t_now, params, mc,
     anisotropic (elongated along the nearest plate-boundary strike) when a
     bearing is known, and halved for deep (slab) mainshocks."""
     K, alpha, c, p = params["K"], params["alpha"], params["c"], params["p"]
+    k_region = params.get("K_region") or {}
     two_h2 = 2.0 * bw_km * bw_km
     reach = 3.0 * bw_km / DEG_KM
     cell_list = list(cells)
@@ -685,7 +895,8 @@ def cluster_rate(events, cells, t_now, params, mc,
         dep = ev[6] if len(ev) > 6 else None
         if not (t_now - window_days <= day < t_now):
             continue
-        g = K * math.exp(alpha * (mag - mc)) * (t_now - day + c) ** (-p)
+        kr = (k_region.get(region_of(lat, lon)) if k_region else None) or K
+        g = kr * math.exp(alpha * (mag - mc)) * (t_now - day + c) ** (-p)
         if dep is not None and dep >= DEEP_DEPTH_KM:
             g *= DEEP_PRODUCTIVITY
         if g <= 0:
@@ -743,8 +954,8 @@ def expected_counts(lam_bg, lam_cl, b, mstar, mc, horizon_days,
     mcg = mc_global if mc_global is not None else mc
     out = {}
     for c in set(lam_bg) | set(lam_cl):
-        rb, rmc = cell_b_mc(c, b, b_region or {}, mc_region or {}, mcg)
-        frac = p_ge(mstar, rmc, rb)
+        rb, rmc, rc = cell_b_mc(c, b, b_region or {}, mc_region or {}, mcg)
+        frac = p_ge(mstar, rmc, rb, rc)
         out[c] = (lam_bg.get(c, 0.0) + lam_cl.get(c, 0.0)) * frac * horizon_days
     return out
 
@@ -754,15 +965,28 @@ def forecast_probs(expected):
     return {c: 1.0 - math.exp(-mu) for c, mu in expected.items()}
 
 
-def median_max_mag(lam_per_day, mc, b, horizon_days):
+def median_max_mag(lam_per_day, mc, b, horizon_days, corner=None):
     """Median of the max-magnitude distribution for a Poisson rate of >=Mc
-    events with a GR tail: solve exp(-lam*T*10^(-b*(M-mc))) = 0.5 for M.
-    Returns None when no >=Mc event is expected — the answer is then 'below
-    Mc with high confidence'."""
+    events with a tapered-GR tail: solve exp(-lam*T*S(M)) = 0.5 for M, where S
+    is the tapered-GR survival (p_ge) — bisection on the monotone tail. Returns
+    None when no >=Mc event is expected — the answer is then 'below Mc with
+    high confidence'."""
     lam_T = lam_per_day * horizon_days
     if lam_T <= 0.0 or not b:
         return None
-    return mc - math.log10(math.log(2.0) / lam_T) / b
+    s_target = math.log(2.0) / lam_T
+    if s_target >= 1.0:
+        # median max sits below Mc, where the taper is undefined — fall back
+        # to the straight-GR solve (equivalent to the previous closed form)
+        return mc - math.log10(s_target) / b
+    lo, hi = mc, mc + 10.0 / b                   # straight-GR solution lies inside
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if p_ge(mid, mc, b, corner) > s_target:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
 
 
 # --------------------------------------------------------------------------- #
@@ -783,6 +1007,46 @@ def brier(pairs):
     if not pairs:
         return None
     return sum((prob - y) ** 2 for prob, y in pairs) / len(pairs)
+
+
+def ig_t_test(diffs):
+    """Paired one-sample T-test (CSEP-style) on per-origin IG differences
+    (model vs background) against 0. Normal-approximation p-value — stdlib
+    only, fine for the N >= 30 origins a walk-forward produces. Returns
+    (t_stat, p_value) or (None, None)."""
+    n = len(diffs)
+    if n < 2:
+        return None, None
+    mean = sum(diffs) / n
+    var = sum((d - mean) ** 2 for d in diffs) / (n - 1)
+    if var <= 0.0:
+        return (math.inf if mean > 0 else -math.inf), 0.0
+    t = mean / math.sqrt(var / n)
+    return t, math.erfc(abs(t) / math.sqrt(2.0))
+
+
+def ig_bootstrap_ci(per_origin, n_boot=1000, seed=42):
+    """Percentile CI of the per-quake IG (model vs background) by resampling
+    origins with replacement — the origin is the independent unit, so this is
+    the honest uncertainty on a walk-forward IG. per_origin:
+    [(ll_model_origin, ll_bg_origin, n_observed_origin)]."""
+    n_o = len(per_origin)
+    if n_o < 10:
+        return None
+    import random
+    rng = random.Random(seed)
+    vals = []
+    for _ in range(n_boot):
+        lm = lb = nt = 0.0
+        for _ in range(n_o):
+            a, g, o = per_origin[rng.randrange(n_o)]
+            lm += a
+            lb += g
+            nt += o
+        vals.append((lm - lb) / nt if nt else 0.0)
+    vals.sort()
+    lo = max(1, int(0.025 * n_o))
+    return [vals[lo - 1], vals[n_o - lo]]
 
 
 # --------------------------------------------------------------------------- #
@@ -864,17 +1128,20 @@ def fit_calibration_regions(pairs_region, n_bins=10, top_frac=0.005, top_bins=4,
     return global_map, regions
 
 
-def stack_features(p_pois, clim, rec, cl, b_anom_mult, fault_dist,
+def stack_features(p_pois, clim, rec, cl, fault_dist,
                    p_scale=STACK_P_SCALE, p_clip=STACK_P_CLIP):
     """Feature vector for the ML stacking layer (logistic regression):
-    [logit(clip(p_pois)), log10 rates at 3 scales, b-anomaly excess, fault
-    distance (0 = near boundary, 1 = far)]. All bounded so training stays sane."""
+    [logit(clip(p_pois)), log10 rates at 3 scales, fault distance (0 = near
+    boundary, 1 = far)]. All bounded so training stays sane. The b-anomaly
+    multiplier is deliberately NOT a feature: it already scales `cl` in both
+    the backtest and the live path, and as a standalone feature it was
+    structurally zero (both training and inference passed None) — its fitted
+    weight was exactly 0.0 in every run."""
     p = min(max(p_pois if p_pois else 0.0, p_clip), 1.0 - p_clip)
     return (math.log(p / (1.0 - p)),
             math.log10(1.0 + clim * p_scale),
             math.log10(1.0 + rec * p_scale),
             math.log10(1.0 + cl * p_scale),
-            (b_anom_mult or 1.0) - 1.0,
             min(fault_dist if fault_dist is not None else 9999.0, 500.0) / 500.0)
 
 
@@ -901,11 +1168,15 @@ def _solve(A, b):
     return x
 
 
-def fit_logit_stack(rows, n_iter=8, ridge=1e-4, max_rows=800_000):
+def fit_logit_stack(rows, n_iter=8, ridge=1e-3, max_rows=800_000):
     """Logistic regression by IRLS (Newton-Raphson): the Hessian is only
     (nf+1)^2 so each iteration costs O(n*nf^2) and converges in a handful of
     steps where gradient descent needs hundreds (dependency-free). rows: list
-    of (y, features-tuple). Returns the weight vector [w0..wnf], or None."""
+    of (y, features-tuple). Returns the weight vector [w0..wnf], or None.
+    ridge*1e-3 (10x the original 1e-4): the 7-weight stack overfit a weak
+    signal — full-walk-forward IG went negative while the holdout stayed
+    positive; the stronger L2 plus dropping the dead b-anomaly feature close
+    that gap."""
     if len(rows) > max_rows:
         stride = len(rows) // max_rows + 1
         rows = rows[::stride]
@@ -984,6 +1255,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     plates = load_plates()
     bearings = fault_bearings(events, plates) if plates else None
     fault_dists = load_fault_dists()
+    strain_cells = load_strain_cells()
     origins = []
     t = start + 365.0
     while t + horizon_days <= end:
@@ -1017,6 +1289,11 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
                 pr["loglik"], pr["n"] = new["loglik"], new["n"]
             else:
                 pr = new
+            # per-region productivity (coordinate ascent) then full-history mu
+            # (rate-balance) — both on TRAIN ONLY (no look-ahead); the mu
+            # overwrite means the 50/50 blend applies to the shape params only
+            pr["K_region"] = fit_region_k(train, mc, pr)
+            pr["mu"] = background_rate_full(train, mc, pr)
             last_fit = t
             # regional (b, Mc) refit on TRAIN ONLY (no look-ahead), at the same
             # cadence — they drift slowly and CELL_PARAMS must match them
@@ -1026,7 +1303,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             r_idx += 1
         bg_window = [e for e in train if e[1] >= t - BG_WINDOW_DAYS]
         lam_clim = smoothed_background(bg_window, cells, pr["mu"], bw_km=bw_km,
-                                       kern=kern, fault_dists=fault_dists)
+                                       kern=kern, fault_dists=fault_dists,
+                                       strain_cells=strain_cells)
         lam_rec = recent_bg(events, r_idx, idx, cells, pr["mu"], kern=kern, t_now=t)
         lam_cl = cluster_rate(train, cells, t, pr, mc, kern=kern, bearings=bearings)
         # foreshock covariate: boost the clustering rate in cells whose recent
@@ -1059,8 +1337,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         n_t = 0
         for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region in subset:
             for c in set(lam_rec) | set(lam_cl):
-                rb, rmc = cell_b_mc(c, b, b_region, mc_region, mc)
-                frac = p_ge(mstar, rmc, rb)
+                rb, rmc, rc = cell_b_mc(c, b, b_region, mc_region, mc)
+                frac = p_ge(mstar, rmc, rb, rc)
                 clim = lam_clim.get(c, 0.0)
                 mu_m = max(clim + w_rec * lam_rec.get(c, 0.0) + s * lam_cl.get(c, 0.0),
                            1e-12) * frac * horizon_days
@@ -1090,6 +1368,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     model_pairs, pairs_region = [], []
     rel = {lb: [0, 0] for lb in REL_BINS[:-1]}
     zs, s_deltas, m_resids = [], [], []
+    per_origin = []                              # (ll_model, ll_bg, n_observed) per origin
     s_pos = m_under = m_n = 0
     for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region in frames:
         exp_m, exp_bg = {}, {}
@@ -1097,16 +1376,19 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             rn = region_of(c[0], c[1])
             rb = (rn and b_region.get(rn)) or b
             rmc = (rn and mc_region.get(rn)) or mc
-            frac = p_ge(mstar, rmc, rb)
+            frac = p_ge(mstar, rmc, rb, region_corner(rn))
             clim = lam_clim.get(c, 0.0)
             tot = clim + w_best * lam_rec.get(c, 0.0) + s_best * lam_cl.get(c, 0.0)
             if tot > 0:
                 exp_m[c] = tot * frac * horizon_days
             if clim > 0:
                 exp_bg[c] = clim * frac * horizon_days
-        ll_model += poisson_loglik(exp_m, observed)
-        ll_bg += poisson_loglik(exp_bg, observed)
+        ll_m = poisson_loglik(exp_m, observed)
+        ll_bg_f = poisson_loglik(exp_bg, observed)
+        ll_model += ll_m
+        ll_bg += ll_bg_f
         n_target += sum(observed.values())
+        per_origin.append((ll_m, ll_bg_f, sum(observed.values())))
         # N-test (Poisson z-score on total counts): detects count
         # over/under-prediction that information gain can miss.
         n_fc = sum(exp_m.values())
@@ -1148,6 +1430,11 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
                     break
     ig = (ll_model - ll_bg) / n_target if n_target else None
     ig_holdout = ig_proxy(s_honest, w_honest, frames[half:]) if params is None and half >= 10 else None
+    # significance of the IG (CSEP-style): paired per-origin diffs -> T-test,
+    # plus a bootstrap CI resampling origins (the independent unit). A gain
+    # with a CI straddling 0 is not a decision.
+    ig_t, ig_p = ig_t_test([m - g for m, g, _ in per_origin]) if per_origin else (None, None)
+    ig_ci = ig_bootstrap_ci(per_origin) if per_origin else None
 
     # ML stacking layer: features per cell from the rate components, logistic
     # trained on the first half of origins, Brier-evaluated on the held-out
@@ -1163,7 +1450,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
                     rn = region_of(c[0], c[1])
                     rb = (rn and b_region.get(rn)) or b
                     rmc = (rn and mc_region.get(rn)) or mc
-                    frac = p_ge(mstar, rmc, rb)
+                    frac = p_ge(mstar, rmc, rb, region_corner(rn))
                     tot = (lam_clim.get(c, 0.0) + w_best * lam_rec.get(c, 0.0)
                            + s_best * lam_cl.get(c, 0.0))
                     if tot > 0:
@@ -1173,7 +1460,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
                     fd = fault_dists.get(_fault_key(c)) if fault_dists else None
                     rows.append((y, stack_features(p_pois, lam_clim.get(c, 0.0),
                                                    lam_rec.get(c, 0.0),
-                                                   lam_cl.get(c, 0.0), None, fd)))
+                                                   lam_cl.get(c, 0.0), fd)))
             return rows
 
         stack_w = fit_logit_stack(stack_rows(frames[:half]))
@@ -1192,6 +1479,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     brier_cal = brier([(apply_calibration(p, cal_hold, regions_hold, r), y)
                        for p, y, r in pairs_region[half_pairs:]])
     return {"ig_per_quake": ig, "ig_holdout": ig_holdout, "ll_model": ll_model, "ll_bg": ll_bg,
+            "ig_t_stat": ig_t, "ig_p_value": ig_p, "ig_ci": ig_ci,
             "brier": brier(model_pairs), "brier_holdout_raw": brier_raw,
             "brier_holdout_cal": brier_cal, "calibration": cal_full, "regions": regions_full,
             "etas_weight": s_best, "recent_weight": w_best,
@@ -1234,12 +1522,13 @@ def aftershock_watch(events, mc, b, params, b_region=None,
             integ = math.log((d_ago + horizon_days + c) / (d_ago + c))
         else:
             integ = ((d_ago + horizon_days + c) ** q - (d_ago + c) ** q) / q
-        n_aft = K * math.exp(alpha * (mag - mc)) * integ
+        rn = region_of(lat, lon)
+        kr = (rn and (params.get("K_region") or {}).get(rn)) or K
+        n_aft = kr * math.exp(alpha * (mag - mc)) * integ
         if dep is not None and dep >= DEEP_DEPTH_KM:
             n_aft *= DEEP_PRODUCTIVITY
-        rn = region_of(lat, lon)
         rb = (rn and (b_region or {}).get(rn)) or b
-        frac = p_ge(mag - 1.0, mc, rb)
+        frac = p_ge(mag - 1.0, mc, rb, region_corner(rn))
         prob = 1.0 - math.exp(-n_aft * frac)
         out.append({"lat": round(lat, 1), "lon": round(lon, 1), "mag": mag,
                     "days_ago": round(d_ago, 1), "p_aft": round(prob, 4)})
@@ -1258,6 +1547,9 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
     pr = params or fit_etas_mle(events, mc)
     if pr is None:
         raise SystemExit("ETAS MLE failed — need more events")
+    if "K_region" not in pr:
+        pr["K_region"] = fit_region_k(events, mc, pr)
+    pr["mu"] = background_rate_full(events, mc, pr)
     cells = candidate_cells(events, grid_deg)
     t_now = events[-1][1]
     b_region, mc_region = fit_regions(events, b, mc)
@@ -1277,7 +1569,7 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
     w_rec = RECENT_BG_WEIGHT if w_rec is None else w_rec
     bg_window = [e for e in events if e[1] >= t_now - BG_WINDOW_DAYS]
     lam_clim = smoothed_background(bg_window, cells, pr["mu"], kern=kern,
-                                   fault_dists=fault_dists)
+                                   fault_dists=fault_dists, strain_cells=load_strain_cells())
     i0 = len(events)
     while i0 > 0 and events[i0 - 1][1] >= t_now - RECENT_BG_DAYS:
         i0 -= 1
@@ -1299,14 +1591,14 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
         for c, p in top:
             fd = fault_dists.get(_fault_key(c)) if fault_dists else None
             feats = stack_features(p, lam_bg_m.get(c, 0.0), lam_rec.get(c, 0.0),
-                                   lam_cl.get(c, 0.0), None, fd)
+                                   lam_cl.get(c, 0.0), fd)
             p_ml = apply_logit_stack(stack_w, feats) if stack_w else None
             rn = region_of(c[0], c[1])
             cells_out.append({"lat": c[0], "lon": c[1],
                               "prob": round(apply_calibration(p, cal_map, regions_map, rn), 6),
                               "prob_ml": round(p_ml, 6) if p_ml is not None else None,
                               "mmed": (round(median_max_mag(lam_bg_m.get(c, 0.0) + lam_cl_s.get(c, 0.0),
-                                                            mc, b, h), 2) or None)})
+                                                            mc, b, h, region_corner(rn)), 2) or None)})
         out[h] = cells_out
     return pr, out
 
@@ -1384,6 +1676,11 @@ def main():
         print(f"\n== backtest ({bt['origins']} origins, {bt['n_target']} target events) ==\n")
         if bt["ig_per_quake"] is not None:
             print(f"  information gain / earthquake vs smoothed background : {bt['ig_per_quake']:+.4f} nats")
+            if bt.get("ig_ci"):
+                lo, hi = bt["ig_ci"]
+                print(f"    95% CI (bootstrap over origins)                    : [{lo:+.4f}, {hi:+.4f}]")
+            if bt.get("ig_t_stat") is not None:
+                print(f"    paired T-test (CSEP-style) t={bt['ig_t_stat']:+.2f}  p={bt['ig_p_value']:.4g}")
             if bt.get("ig_holdout") is not None:
                 print(f"  information gain (held-out second half)              : {bt['ig_holdout']:+.4f} nats")
             print(f"    (> 0 means the ETAS clustering term adds real skill)")
@@ -1426,6 +1723,8 @@ def main():
             {"fitted_at": now_iso(), "mstar": args.mstar, "horizon_days": args.horizon,
              "grid_deg": args.grid, "origins": bt["origins"], "n_target": bt["n_target"],
              "ig_per_quake": bt["ig_per_quake"], "ig_holdout": bt.get("ig_holdout"),
+             "ig_t_stat": bt.get("ig_t_stat"), "ig_p_value": bt.get("ig_p_value"),
+             "ig_ci": bt.get("ig_ci"),
              "etas_weight": bt.get("etas_weight"), "recent_weight": bt.get("recent_weight"),
              "stack_weights": bt.get("stack_weights"),
              "brier_stack_holdout": bt.get("brier_stack_holdout"),
