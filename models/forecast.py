@@ -28,6 +28,7 @@ Usage:
 import argparse
 import json
 import math
+import os
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -131,6 +132,16 @@ CORNER_MC_REGION = {
 
 def now_iso():
     return datetime.now(tz=timezone.utc).isoformat()
+
+
+def atomic_write_text(path, text):
+    """Write via a temp file + os.replace so a concurrent reader (the API
+    reads forecast.json/calibration.json per request, mid-run) never sees a
+    torn file — torn reads produce intermittent 500s or silent fallbacks."""
+    path = Path(path)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
 
 
 # --------------------------------------------------------------------------- #
@@ -668,7 +679,6 @@ def fit_region_k(train, mc, params, window_days=MLE_FIT_DAYS, min_pairs=200,
         return {}
     n = len(fit_ev)
     t0 = fit_ev[0][1]
-    span = max(1.0, t1 - t0)
     times = [e[1] for e in fit_ev]
     regs = [region_of(e[2], e[3]) for e in fit_ev]
     r_names = sorted({r for r in regs if r})
@@ -1558,6 +1568,10 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
     plates = load_plates()
     bearings = fault_bearings(events, plates) if plates else None
     fault_dists = load_fault_dists()
+    if not cal:
+        # ships uncalibrated probabilities — must be loud (the snapshot dict
+        # also carries "calibrated": false for the API to surface)
+        print("WARN: no calibration map — shipping UNCALIBRATED probabilities", file=sys.stderr)
     cal_map = cal.get("map") if isinstance(cal, dict) else cal
     regions_map = cal.get("regions") if isinstance(cal, dict) else None
     stack_w = cal.get("stack_weights") if isinstance(cal, dict) else None
@@ -1683,7 +1697,7 @@ def main():
                 print(f"    paired T-test (CSEP-style) t={bt['ig_t_stat']:+.2f}  p={bt['ig_p_value']:.4g}")
             if bt.get("ig_holdout") is not None:
                 print(f"  information gain (held-out second half)              : {bt['ig_holdout']:+.4f} nats")
-            print(f"    (> 0 means the ETAS clustering term adds real skill)")
+            print("    (> 0 means the ETAS clustering term adds real skill)")
         if bt.get("etas_weight") is not None:
             print(f"  ETAS stacking weight s           : {bt['etas_weight']:.2f}"
                   f"  · recent-bg weight w : {bt.get('recent_weight', 0.0):.2f}"
@@ -1705,7 +1719,7 @@ def main():
         print()
 
         if bt.get("calibration"):
-            CAL_FILE.write_text(json.dumps(
+            atomic_write_text(CAL_FILE, json.dumps(
                 {"fitted_at": now_iso(), "mstar": args.mstar, "horizon_days": args.horizon,
                  "n_pairs": bt["n_target"],
                  "etas_weight": bt.get("etas_weight", 1.0),
@@ -1719,7 +1733,7 @@ def main():
                   f" + {n_regions} regional, fit on all pairs)\n")
         # skill.json: the walk-forward numbers the dashboard shows so users can
         # judge how much to trust a forecast (regenerated with the calibration map).
-        SKILL_FILE.write_text(json.dumps(
+        atomic_write_text(SKILL_FILE, json.dumps(
             {"fitted_at": now_iso(), "mstar": args.mstar, "horizon_days": args.horizon,
              "grid_deg": args.grid, "origins": bt["origins"], "n_target": bt["n_target"],
              "ig_per_quake": bt["ig_per_quake"], "ig_holdout": bt.get("ig_holdout"),
@@ -1780,7 +1794,8 @@ def main():
     if not watch:
         print("  (none in the last 90d)")
     for a in watch[:5]:
-        print(f"  M{a['mag']:.1f} · {a['days_ago']:5.1f}d ago · ({a['lat']:6.1f}, {a['lon']:7.1f}):  {a['p_aft'] * 100:5.1f}%")
+        print(f"  M{a['mag']:.1f} · {a['days_ago']:5.1f}d ago · ({a['lat']:6.1f}, {a['lon']:7.1f}):"
+              f"  {a['p_aft'] * 100:5.1f}%")
     print("\n== nowcast: earthquake deficit by region (last 365d, M>=5.5 -> M>=6.0) ==\n")
     if not nowc:
         print("  (no region with >=20 events)")
