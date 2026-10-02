@@ -756,16 +756,26 @@ def fit_region_k(train, mc, params, window_days=MLE_FIT_DAYS, min_pairs=200,
     return {r_names[i]: k[i] for i in range(nr) if r_names[i] in active}
 
 
-def background_rate_full(train, mc, params):
+def background_rate_full(train, mc, params, mu_span_days=None):
     """Full-history background rate via the rate-balance identity: observed
     rate over the train span minus the mean trigger rate (per-region K,
     closed-form Omori integral — O(n), no per-pair cost). The MLE mu on a
     3-yr window is noisy; the long-term rate anchors the background
     climatology. Floored at 5% of the observed rate so a trigger-dominated
-    window cannot zero the background."""
+    window cannot zero the background.
+
+    `mu_span_days` restricts the rate balance to the last N days — the
+    ablation probe for the N-test hotness (z < 0): the full-history span
+    mixes the backfill stratum (complete only to Mc=5.5) with the modern
+    network, and the resulting mu can over-predict counts."""
     if len(train) < 2:
         return params["mu"]
     t0, t1 = train[0][1], train[-1][1]
+    obs = train
+    if mu_span_days:
+        cutoff = t1 - mu_span_days * 86400.0
+        obs = [e for e in train if e[1] >= cutoff]
+        t0 = obs[0][1] if obs else t0
     span = t1 - t0
     if span <= 0:
         return params["mu"]
@@ -780,7 +790,7 @@ def background_rate_full(train, mc, params):
         bnd = max(t0, d) - d + c
         h = math.log(a) - math.log(bnd) if p == 1.0 else (a ** om1 - bnd ** om1) / om1
         lam_trig += kr * math.exp(alpha * (m - mc)) * h
-    lam_obs = len(train) / span
+    lam_obs = len(obs) / span
     return max(0.05 * lam_obs, lam_obs - lam_trig / span)
 
 
@@ -1178,7 +1188,7 @@ def _solve(A, b):
     return x
 
 
-def fit_logit_stack(rows, n_iter=8, ridge=1e-3, max_rows=800_000):
+def fit_logit_stack(rows, n_iter=8, ridge=1e-3, max_rows=800_000, min_n=500):
     """Logistic regression by IRLS (Newton-Raphson): the Hessian is only
     (nf+1)^2 so each iteration costs O(n*nf^2) and converges in a handful of
     steps where gradient descent needs hundreds (dependency-free). rows: list
@@ -1191,7 +1201,7 @@ def fit_logit_stack(rows, n_iter=8, ridge=1e-3, max_rows=800_000):
         stride = len(rows) // max_rows + 1
         rows = rows[::stride]
     n = len(rows)
-    if n < 500:
+    if n < min_n:
         return None
     nf = len(rows[0][1])
     K = nf + 1
@@ -1236,7 +1246,7 @@ def apply_logit_stack(w, feats):
 
 
 def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_days=30.0,
-             refit_days=90.0, bw_km=BG_BANDWIDTH_KM):
+             refit_days=90.0, bw_km=BG_BANDWIDTH_KM, mu_span_days=None):
     """Walk-forward: at each origin, fit/refit background + triggering on the
     past, forecast the next horizon, score by Poisson LL (model vs smoothed
     background) and accumulate a reliability table.
@@ -1303,7 +1313,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             # (rate-balance) — both on TRAIN ONLY (no look-ahead); the mu
             # overwrite means the 50/50 blend applies to the shape params only
             pr["K_region"] = fit_region_k(train, mc, pr)
-            pr["mu"] = background_rate_full(train, mc, pr)
+            pr["mu"] = background_rate_full(train, mc, pr, mu_span_days=mu_span_days)
             last_fit = t
             # regional (b, Mc) refit on TRAIN ONLY (no look-ahead), at the same
             # cadence — they drift slowly and CELL_PARAMS must match them
@@ -1450,6 +1460,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     # trained on the first half of origins, Brier-evaluated on the held-out
     # second half against the raw Poisson on the same rows — honest comparison.
     stack_w = brier_stack = brier_poiss = None
+    stack_w_region = brier_stack_region = None
     if params is None and half >= 10:
 
         def stack_rows(subset):
@@ -1470,14 +1481,37 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
                     fd = fault_dists.get(_fault_key(c)) if fault_dists else None
                     rows.append((y, stack_features(p_pois, lam_clim.get(c, 0.0),
                                                    lam_rec.get(c, 0.0),
-                                                   lam_cl.get(c, 0.0), fd)))
+                                                   lam_cl.get(c, 0.0), fd),
+                                 region_of(c[0], c[1])))
             return rows
 
-        stack_w = fit_logit_stack(stack_rows(frames[:half]))
+        all_rows = stack_rows(frames[:half])
+        stack_w = fit_logit_stack([(y, f) for y, f, _ in all_rows])
         if stack_w:
             eval_rows = stack_rows(frames[half:])
-            brier_stack = brier([(apply_logit_stack(stack_w, f), y) for y, f in eval_rows])
-            brier_poiss = brier([(1.0 / (1.0 + math.exp(-f[0])), y) for y, f in eval_rows])
+            brier_stack = brier([(apply_logit_stack(stack_w, f), y) for y, f, _ in eval_rows])
+            brier_poiss = brier([(1.0 / (1.0 + math.exp(-f[0])), y) for y, f, _ in eval_rows])
+            # per-region stacks: the ETAS signal varies by region and a global
+            # logit averages it away. Regions with too few training rows fall
+            # back to the global weights at eval time.
+            eval_by_region = {}
+            for y, f, rn in eval_rows:
+                if rn:
+                    eval_by_region.setdefault(rn, []).append((y, f))
+            w_region = {}
+            for rn in eval_by_region:
+                tr = [(y, f) for y, f, r in all_rows if r == rn]
+                wr = fit_logit_stack(tr, min_n=300) if len(tr) >= 300 else None
+                if wr:
+                    w_region[rn] = wr
+            if w_region:
+                rows = []
+                for y, f, rn in eval_rows:
+                    wr = w_region.get(rn)
+                    rows.append((apply_logit_stack(wr, f) if wr
+                                 else apply_logit_stack(stack_w, f), y))
+                brier_stack_region = brier(rows)
+            stack_w_region = w_region or None
 
     # calibration: the PUBLISHED maps are fit on ALL pairs (the most recent
     # data matters most live); the first-half-only fit evaluates the holdout
@@ -1495,6 +1529,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             "etas_weight": s_best, "recent_weight": w_best,
             "stack_weights": stack_w, "brier_stack_holdout": brier_stack,
             "brier_poiss_holdout": brier_poiss,
+            "stack_weights_region": stack_w_region,
+            "brier_stack_holdout_region": brier_stack_region,
             "s_test_mean": sum(s_deltas) / len(s_deltas) if s_deltas else None,
             "s_test_pos_frac": s_pos / len(s_deltas) if s_deltas else None,
             "m_test_mean": sum(m_resids) / len(m_resids) if m_resids else None,
@@ -1650,6 +1686,11 @@ def main():
                     help="bootstrap the ETAS fit N times for param uncertainty (slow)")
     ap.add_argument("--bw-sweep", action="store_true",
                     help="sweep background KDE bandwidth and report IG per value")
+    ap.add_argument("--mu-span", type=float, default=None, metavar="DAYS",
+                    help="restrict the background rate-balance span to the last N days "
+                         "(ablation probe for the N-test hotness: 1095 = 3-yr)")
+    ap.add_argument("--step-days", type=float, default=30.0, metavar="DAYS",
+                    help="walk-forward origin spacing (smaller = more origins, slower)")
     args = ap.parse_args()
 
     conn = sqlite3.connect(args.db)
@@ -1665,6 +1706,17 @@ def main():
 
     print("== model setup ==\n")
     print(f"  catalog: {len(events)} events >= Mc={mc:.2f}, b={b:.3f}")
+    # depth covariate check (#6): b varies with depth — if the strata differ
+    # materially a depth-split b belongs in cell_b_mc (the dominant tail
+    # sensitivity: P(M>=mstar) moves exponentially with b)
+    shallow = [ev for ev in events if ev[6] is None or ev[6] < DEEP_DEPTH_KM]
+    deep = [ev for ev in events if ev[6] is not None and ev[6] >= DEEP_DEPTH_KM]
+    if len(deep) >= 200:
+        b_sh = fit_b([e[4] for e in shallow], [e[5] for e in shallow])
+        b_dp = fit_b([e[4] for e in deep], [e[5] for e in deep])
+        if b_sh and b_dp:
+            print(f"  depth split: shallow(<{DEEP_DEPTH_KM:g}km) n={len(shallow)} b={b_sh:.3f} | "
+                  f"deep n={len(deep)} b={b_dp:.3f}  (delta_b={b_sh - b_dp:+.3f})")
     b_region, mc_region = fit_regions(events, b, mc)
     if b_region or mc_region:
         print("  per-region (b, Mc):")
@@ -1686,8 +1738,12 @@ def main():
 
     if not args.no_backtest:
         print("  walk-forward backtest (kernel cache + refit every 90d)...")
-        bt = backtest(events, mc, b, args.grid, args.mstar, args.horizon)
-        print(f"\n== backtest ({bt['origins']} origins, {bt['n_target']} target events) ==\n")
+        bt = backtest(events, mc, b, args.grid, args.mstar, args.horizon,
+                      mu_span_days=args.mu_span, step_days=args.step_days)
+        print(f"\n== backtest ({bt['origins']} origins, {bt['n_target']} target events"
+              + (f", mu-span {args.mu_span:g}d" if args.mu_span else "")
+              + (f", step {args.step_days:g}d" if args.step_days != 30.0 else "")
+              + ") ==\n")
         if bt["ig_per_quake"] is not None:
             print(f"  information gain / earthquake vs smoothed background : {bt['ig_per_quake']:+.4f} nats")
             if bt.get("ig_ci"):
