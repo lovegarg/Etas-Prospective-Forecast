@@ -41,6 +41,9 @@ from decluster import estimate_mc_maxc
 from geodata import EPOCH
 
 EPOCH_OFFSET_DAYS = EPOCH.timestamp() / 86400.0
+MODERN_ERA_YEAR = 2010.0                       # completeness audit: post-2010 = the
+                                               # uncontaminated modern network
+MODERN_ERA_DAY = (MODERN_ERA_YEAR - 1970.0) * 365.25 - EPOCH_OFFSET_DAYS
 
 BBOX = (-60.0, 70.0, -180.0, 180.0)          # global (excl. poles)
 BG_WINDOW_DAYS = 100.0 * 365.25              # background climatology: full catalog (M>=5.5 backfilled to 1964)
@@ -323,6 +326,28 @@ def fit_regions(events, b_global, mc_global, min_n=50):
         if b_r:
             b_region[name] = b_r
     return b_region, mc_region
+
+
+def bspan_regions(train, t_now, b, mc, b_span_days):
+    """Regional (b, Mc) fit on the MODERN window — the b-span remedy, done per
+    region (not one global modern b, which would overwrite the regional
+    structure). Window start = max(t_now - b_span_days, MODERN_ERA_DAY): the
+    completeness audit says post-2010 is the uncontaminated network, so the
+    window must be uniformly modern — a fixed rolling window would be mixed-era
+    for most origins and refit the truncation bias in its backfill part.
+    Guard 1 (Mc co-moves): the window carries its own MAXC Mc — b and Mc are
+    jointly estimated, so a modern b at the backfill floor refits the removed
+    bias. Guard 4 (no sweep): the window comes from the audit, not an IG scan.
+    Empty/short windows fall back to the global (modern) values."""
+    if not b_span_days:
+        return fit_regions(train, b, mc)
+    w0 = max(t_now - b_span_days * 86400.0, MODERN_ERA_DAY)
+    bwin = [e for e in train if e[1] >= w0]
+    if len(bwin) < 100:
+        return {}, {}
+    mc_win = estimate_mc_maxc([ev[4] for ev in bwin])
+    b_win = fit_b([ev[4] for ev in bwin], [ev[5] for ev in bwin]) or b
+    return fit_regions(bwin, b_win, mc_win)
 
 
 CELL_PARAMS = {}
@@ -1255,7 +1280,7 @@ def apply_logit_stack(w, feats):
 
 def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_days=30.0,
              refit_days=90.0, bw_km=BG_BANDWIDTH_KM, mu_span_days=None, stack_keep=None,
-             mstar2=0.0):
+             mstar2=0.0, b_span_days=None):
     """Walk-forward: at each origin, fit/refit background + triggering on the
     past, forecast the next horizon, score by Poisson LL (model vs smoothed
     background) and accumulate a reliability table.
@@ -1307,7 +1332,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         if params is not None:
             pr = params
             if b_region is None:
-                b_region, mc_region = fit_regions(train, b, mc)
+                b_region, mc_region = bspan_regions(train, t, b, mc, b_span_days)
                 CELL_PARAMS.clear()
         elif pr is None or last_fit is None or t - last_fit >= refit_days:
             new = fit_etas_mle(train, mc, t0=start, t1=t)
@@ -1330,8 +1355,9 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             pr["mu"], pr["mu_at_floor"] = mu_new, mu_new <= mu_floor * 1.001
             last_fit = t
             # regional (b, Mc) refit on TRAIN ONLY (no look-ahead), at the same
-            # cadence — they drift slowly and CELL_PARAMS must match them
-            b_region, mc_region = fit_regions(train, b, mc)
+            # cadence — they drift slowly and CELL_PARAMS must match them;
+            # with b_span_days they fit on the modern window (bspan_regions)
+            b_region, mc_region = bspan_regions(train, t, b, mc, b_span_days)
             CELL_PARAMS.clear()
         while r_idx < idx and events[r_idx][1] < t - RECENT_BG_DAYS:
             r_idx += 1
@@ -1405,6 +1431,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     rel = {lb: [0, 0] for lb in REL_BINS[:-1]}
     zs, zs2, s_deltas, m_resids = [], [], [], []
     per_origin = []                              # (ll_model, ll_bg, n_observed, n_fc) per origin
+    n_target2 = 0
+    n_fc2_total = 0.0
     s_pos = m_under = m_n = 0
     for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2 in frames:
         exp_m, exp_bg, exp_m2 = {}, {}, {}
@@ -1427,6 +1455,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         ll_model += ll_m
         ll_bg += ll_bg_f
         n_target += sum(observed.values())
+        n_target2 += sum(observed2.values())
         per_origin.append((ll_m, ll_bg_f, sum(observed.values()), sum(exp_m.values())))
         # N-test (Poisson z-score on total counts): detects count
         # over/under-prediction that information gain can miss.
@@ -1434,6 +1463,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         zs.append((sum(observed.values()) - n_fc) / math.sqrt(max(n_fc, 1e-9)))
         if mstar2 > 0:
             n_fc2 = sum(exp_m2.values())
+            n_fc2_total += n_fc2
             zs2.append((sum(observed2.values()) - n_fc2) / math.sqrt(max(n_fc2, 1e-9)))
         probs = forecast_probs(exp_m)
         # S-test: multinomial LL of the observed counts under the model's
@@ -1594,6 +1624,11 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             "n_fail_frac_od": n_fail_od,
             "n_z2_mean": (sum(zs2) / len(zs2) if zs2 else None),
             "n_fail2_frac": (sum(1 for z in zs2 if abs(z) > 2) / len(zs2) if zs2 else None),
+            "n_fc_mean": (sum(f for _, _, _, f in per_origin) / len(per_origin)
+                          if per_origin else None),
+            "n_fc2_mean": (n_fc2_total / len(zs2) if zs2 else None),
+            "n_target2": n_target2 if mstar2 > 0 else None,
+            "b_span_days": b_span_days,
             "stack_keep": list(stack_keep) if stack_keep else None,
             "bg_bandwidth_km": bw_km, "mstar2": mstar2 if mstar2 > 0 else None,
             "mu_final": pr.get("mu"), "mu_at_floor": pr.get("mu_at_floor")}
@@ -1640,7 +1675,8 @@ def aftershock_watch(events, mc, b, params, b_region=None,
 
 
 def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal=None,
-                      etas_weight=None, recent_weight=None, mu_span_days=None):
+                      etas_weight=None, recent_weight=None, mu_span_days=None,
+                      b_span_days=None):
     """One MLE fit + one background/trigger build, forecasts at every horizon
     in `horizons` (they share the rate components — only the Poisson mean ×
     horizon differs). Returns (params, {horizon: [top cells]}) with calibrated
@@ -1658,12 +1694,19 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
     ms_span = mu_span_days if mu_span_days is not None else (
         cal.get("mu_span_days") if isinstance(cal, dict) else None)
     pr["mu"] = background_rate_full(events, mc, pr, mu_span_days=ms_span)
+    # b span: same pattern as mu — explicit arg wins, else calibration.json.
+    # The GLOBAL b/Mc recompute needs the DB (the caller's job: main does it
+    # via --b-span, run_all must read calibration.json); here the regional
+    # b/Mc are refit on the modern window so the per-region structure follows
+    # the span the backtest validated.
+    bs_span = b_span_days if b_span_days is not None else (
+        cal.get("b_span_days") if isinstance(cal, dict) else None)
     # stack keep: the live feature vector must match the PUBLISHED weight
     # vector (an ablated 3-feature stack needs a 3-feature vector at inference)
     live_keep = tuple(cal["stack_keep"]) if isinstance(cal, dict) and cal.get("stack_keep") else None
     cells = candidate_cells(events, grid_deg)
     t_now = events[-1][1]
-    b_region, mc_region = fit_regions(events, b, mc)
+    b_region, mc_region = bspan_regions(events, t_now, b, mc, bs_span)
     CELL_PARAMS.clear()
     kern = kernel_cache(events, cells, grid_deg)
     plates = load_plates()
@@ -1761,6 +1804,11 @@ def main():
     ap.add_argument("--mu-span", type=float, default=None, metavar="DAYS",
                     help="restrict the background rate-balance span to the last N days "
                          "(ablation probe for the N-test hotness: 1095 = 3-yr)")
+    ap.add_argument("--b-span", type=float, default=None, metavar="DAYS",
+                    help="fit b (and its own MAXC Mc) on the modern-network window "
+                         "(post-2010, capped at N days) — bias-correction for the "
+                         "backfill-era b-drift; pick the window from the completeness "
+                         "audit, do not sweep it for IG")
     ap.add_argument("--step-days", type=float, default=30.0, metavar="DAYS",
                     help="walk-forward origin spacing (smaller = more origins, slower)")
     args = ap.parse_args()
@@ -1775,6 +1823,30 @@ def main():
         args.mstar = max(round(mc, 1), MW_POLICY)   # forecast above Mc so the GR term discriminates
     types = [ev[5] for ev in events]
     b = fit_b([ev[4] for ev in events], types) or 1.0
+    if args.b_span:
+        # guard 1 (Mc co-moves): b and Mc are jointly estimated — the window
+        # carries its OWN MAXC Mc (no backfill floor), else a modern b is fit
+        # on a truncated catalog and the removed bias returns.
+        # guard 2 (per-region): the regional b's are refit on the same window
+        # inside backtest/serve (bspan_regions), not one global modern b.
+        # guard 4 (no sweep): the window is the MODERN era (the completeness
+        # audit: post-2010 = uncontaminated), capped at --b-span.
+        cutoff = max(events[-1][1] - args.b_span * 86400.0, MODERN_ERA_DAY)
+        cutoff_ms = (cutoff + EPOCH_OFFSET_DAYS) * 86400000.0
+        wt = [(to_mw(m, mt), mt) for m, mt in conn.execute(
+            "SELECT mag, mag_type FROM events WHERE mag IS NOT NULL "
+            "AND event_type = 'earthquake' AND epoch_ms >= ?", (cutoff_ms,))]
+        mc_span = estimate_mc_maxc([x for x, _ in wt])
+        b_span = fit_b([x for x, _ in wt if x >= mc_span],
+                       [mt for x, mt in wt if x >= mc_span]) or b
+        print(f"  b-span window: {len(wt)} events since {MODERN_ERA_YEAR:.0f}, "
+              f"Mc={mc_span:.2f} (own MAXC), b={b_span:.3f} (was {b:.3f} @ Mc={mc:.2f})")
+        mc, b = mc_span, b_span
+        events = load_events(conn, mc)
+        if len(events) < 50:
+            print("fewer than 50 events >= modern Mc", file=sys.stderr)
+            raise SystemExit(1)
+        types = [ev[5] for ev in events]
 
     print("== model setup ==\n")
     print(f"  catalog: {len(events)} events >= Mc={mc:.2f}, b={b:.3f}")
@@ -1789,7 +1861,7 @@ def main():
         if b_sh and b_dp:
             print(f"  depth split: shallow(<{DEEP_DEPTH_KM:g}km) n={len(shallow)} b={b_sh:.3f} | "
                   f"deep n={len(deep)} b={b_dp:.3f}  (delta_b={b_sh - b_dp:+.3f})")
-    b_region, mc_region = fit_regions(events, b, mc)
+    b_region, mc_region = bspan_regions(events, events[-1][1], b, mc, args.b_span)
     if b_region or mc_region:
         print("  per-region (b, Mc):")
         for name, *_ in REGIONS_B:
@@ -1814,7 +1886,7 @@ def main():
                       mu_span_days=args.mu_span, step_days=args.step_days,
                       stack_keep=(tuple(n.strip() for n in args.stack_keep.split(",")
                                         if n.strip() in STACK_FEAT_NAMES) or None),
-                      mstar2=args.mstar2)
+                      mstar2=args.mstar2, b_span_days=args.b_span)
         print(f"\n== backtest ({bt['origins']} origins, {bt['n_target']} target events"
               + (f", mu-span {args.mu_span:g}d" if args.mu_span else "")
               + (f", step {args.step_days:g}d" if args.step_days != 30.0 else "")
@@ -1850,6 +1922,9 @@ def main():
         if bt.get("n_z2_mean") is not None:
             print(f"  N-test  M{bt['mstar2']:g}+ mean z / fail   : {bt['n_z2_mean']:+.3f}"
                   f" / {bt['n_fail2_frac'] * 100:.1f}%")
+        if bt.get("m_test_mean") is not None:
+            print(f"  M-test  mean resid / under-frac  : {bt['m_test_mean']:+.3f}"
+                  f" / {bt['m_test_under_frac'] * 100:.1f}%")
         if bt.get("mu_final") is not None:
             print(f"  final background mu              : {bt['mu_final']:.4f}/day"
                   + ("  (AT FLOOR — span cannot balance)" if bt.get("mu_at_floor") else ""))
@@ -1901,6 +1976,8 @@ def main():
              "n_var_ratio": bt.get("n_var_ratio"), "n_z_mean_od": bt.get("n_z_mean_od"),
              "n_fail_frac_od": bt.get("n_fail_frac_od"),
              "n_z2_mean": bt.get("n_z2_mean"), "n_fail2_frac": bt.get("n_fail2_frac"),
+             "n_fc_mean": bt.get("n_fc_mean"), "n_fc2_mean": bt.get("n_fc2_mean"),
+             "n_target2": bt.get("n_target2"), "b_span_days": args.b_span,
              "mu_final": bt.get("mu_final"), "mu_at_floor": bt.get("mu_at_floor")}, indent=2))
         print(f"  skill summary -> {SKILL_FILE.name}\n")
 
