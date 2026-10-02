@@ -1049,7 +1049,7 @@ def ig_bootstrap_ci(per_origin, n_boot=1000, seed=42):
     """Percentile CI of the per-quake IG (model vs background) by resampling
     origins with replacement — the origin is the independent unit, so this is
     the honest uncertainty on a walk-forward IG. per_origin:
-    [(ll_model_origin, ll_bg_origin, n_observed_origin)]."""
+    [(ll_model_origin, ll_bg_origin, n_observed_origin, n_fc_origin)]."""
     n_o = len(per_origin)
     if n_o < 10:
         return None
@@ -1059,14 +1059,14 @@ def ig_bootstrap_ci(per_origin, n_boot=1000, seed=42):
     for _ in range(n_boot):
         lm = lb = nt = 0.0
         for _ in range(n_o):
-            a, g, o = per_origin[rng.randrange(n_o)]
+            a, g, o, _ = per_origin[rng.randrange(n_o)]
             lm += a
             lb += g
             nt += o
         vals.append((lm - lb) / nt if nt else 0.0)
     vals.sort()
-    lo = max(1, int(0.025 * n_o))
-    return [vals[lo - 1], vals[n_o - lo]]
+    lo = max(1, int(0.025 * n_boot))
+    return [vals[lo - 1], vals[n_boot - lo]]
 
 
 # --------------------------------------------------------------------------- #
@@ -1148,21 +1148,29 @@ def fit_calibration_regions(pairs_region, n_bins=10, top_frac=0.005, top_bins=4,
     return global_map, regions
 
 
+STACK_FEAT_NAMES = ("clim", "rec", "cl", "fault")
+
+
 def stack_features(p_pois, clim, rec, cl, fault_dist,
-                   p_scale=STACK_P_SCALE, p_clip=STACK_P_CLIP):
+                   p_scale=STACK_P_SCALE, p_clip=STACK_P_CLIP, keep=None):
     """Feature vector for the ML stacking layer (logistic regression):
     [logit(clip(p_pois)), log10 rates at 3 scales, fault distance (0 = near
-    boundary, 1 = far)]. All bounded so training stays sane. The b-anomaly
-    multiplier is deliberately NOT a feature: it already scales `cl` in both
-    the backtest and the live path, and as a standalone feature it was
-    structurally zero (both training and inference passed None) — its fitted
-    weight was exactly 0.0 in every run."""
+    boundary, 1 = far)]. All bounded so training stays sane. keep: subset of
+    STACK_FEAT_NAMES to include (None = all) — the ablation flag drops
+    near-zero-weight terms and re-scores on holdout. The b-anomaly multiplier
+    is deliberately NOT a feature: it already scales `cl` in both the backtest
+    and the live path, and as a standalone feature it was structurally zero
+    (both training and inference passed None) — its fitted weight was exactly
+    0.0 in every run."""
     p = min(max(p_pois if p_pois else 0.0, p_clip), 1.0 - p_clip)
-    return (math.log(p / (1.0 - p)),
-            math.log10(1.0 + clim * p_scale),
-            math.log10(1.0 + rec * p_scale),
-            math.log10(1.0 + cl * p_scale),
-            min(fault_dist if fault_dist is not None else 9999.0, 500.0) / 500.0)
+    vals = {"logit": math.log(p / (1.0 - p)),
+            "clim": math.log10(1.0 + clim * p_scale),
+            "rec": math.log10(1.0 + rec * p_scale),
+            "cl": math.log10(1.0 + cl * p_scale),
+            "fault": min(fault_dist if fault_dist is not None else 9999.0, 500.0) / 500.0}
+    keep = set(keep) if keep else None
+    return tuple(v for name, v in vals.items()
+                 if name == "logit" or keep is None or name in keep)
 
 
 def _solve(A, b):
@@ -1246,7 +1254,8 @@ def apply_logit_stack(w, feats):
 
 
 def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_days=30.0,
-             refit_days=90.0, bw_km=BG_BANDWIDTH_KM, mu_span_days=None):
+             refit_days=90.0, bw_km=BG_BANDWIDTH_KM, mu_span_days=None, stack_keep=None,
+             mstar2=0.0):
     """Walk-forward: at each origin, fit/refit background + triggering on the
     past, forecast the next horizon, score by Poisson LL (model vs smoothed
     background) and accumulate a reliability table.
@@ -1313,7 +1322,12 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             # (rate-balance) — both on TRAIN ONLY (no look-ahead); the mu
             # overwrite means the 50/50 blend applies to the shape params only
             pr["K_region"] = fit_region_k(train, mc, pr)
-            pr["mu"] = background_rate_full(train, mc, pr, mu_span_days=mu_span_days)
+            mu_new = background_rate_full(train, mc, pr, mu_span_days=mu_span_days)
+            # floor-pinning guard: the 0.05*lam_obs floor silently replaces the
+            # balance when a short span can't form mu — surface it so the sweep
+            # can eyeball which rows are pinned (not apples-to-apples)
+            mu_floor = 0.05 * len(train) / max(train[-1][1] - train[0][1], 1e-9)
+            pr["mu"], pr["mu_at_floor"] = mu_new, mu_new <= mu_floor * 1.001
             last_fit = t
             # regional (b, Mc) refit on TRAIN ONLY (no look-ahead), at the same
             # cadence — they drift slowly and CELL_PARAMS must match them
@@ -1332,12 +1346,14 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         b_anom = b_anomaly(events, r_idx, idx, grid_deg, t, b_region, mc_region, b, mc)
         if b_anom:
             lam_cl = {c: v * b_anom.get(c, 1.0) for c, v in lam_cl.items()}
-        observed = {}
+        observed, observed2 = {}, {}
         for _, day, lat, lon, mag, _, _ in events:
             if t <= day < t + horizon_days and mag >= mstar:
                 cc = cell_of(lat, lon, grid_deg)
                 observed[cc] = observed.get(cc, 0) + 1
-        frames.append((lam_clim, lam_rec, lam_cl, observed, b_region, mc_region))
+                if mstar2 > 0 and mag >= mstar2:
+                    observed2[cc] = observed2.get(cc, 0) + 1
+        frames.append((lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2))
 
     if not frames:
         return {"ig_per_quake": None, "origins": 0, "n_target": 0}
@@ -1355,7 +1371,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         exactly in the model-minus-null difference, so this is exact."""
         ll_m = ll_bg = 0.0
         n_t = 0
-        for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region in subset:
+        for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2 in subset:
             for c in set(lam_rec) | set(lam_cl):
                 rb, rmc, rc = cell_b_mc(c, b, b_region, mc_region, mc)
                 frac = p_ge(mstar, rmc, rb, rc)
@@ -1387,20 +1403,23 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     n_target = 0
     model_pairs, pairs_region = [], []
     rel = {lb: [0, 0] for lb in REL_BINS[:-1]}
-    zs, s_deltas, m_resids = [], [], []
-    per_origin = []                              # (ll_model, ll_bg, n_observed) per origin
+    zs, zs2, s_deltas, m_resids = [], [], [], []
+    per_origin = []                              # (ll_model, ll_bg, n_observed, n_fc) per origin
     s_pos = m_under = m_n = 0
-    for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region in frames:
-        exp_m, exp_bg = {}, {}
+    for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2 in frames:
+        exp_m, exp_bg, exp_m2 = {}, {}, {}
         for c in set(lam_clim) | set(lam_rec) | set(lam_cl):
             rn = region_of(c[0], c[1])
             rb = (rn and b_region.get(rn)) or b
             rmc = (rn and mc_region.get(rn)) or mc
             frac = p_ge(mstar, rmc, rb, region_corner(rn))
+            frac2 = p_ge(mstar2, rmc, rb, region_corner(rn)) if mstar2 > 0 else 0.0
             clim = lam_clim.get(c, 0.0)
             tot = clim + w_best * lam_rec.get(c, 0.0) + s_best * lam_cl.get(c, 0.0)
             if tot > 0:
                 exp_m[c] = tot * frac * horizon_days
+                if mstar2 > 0:
+                    exp_m2[c] = tot * frac2 * horizon_days
             if clim > 0:
                 exp_bg[c] = clim * frac * horizon_days
         ll_m = poisson_loglik(exp_m, observed)
@@ -1408,11 +1427,14 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         ll_model += ll_m
         ll_bg += ll_bg_f
         n_target += sum(observed.values())
-        per_origin.append((ll_m, ll_bg_f, sum(observed.values())))
+        per_origin.append((ll_m, ll_bg_f, sum(observed.values()), sum(exp_m.values())))
         # N-test (Poisson z-score on total counts): detects count
         # over/under-prediction that information gain can miss.
         n_fc = sum(exp_m.values())
         zs.append((sum(observed.values()) - n_fc) / math.sqrt(max(n_fc, 1e-9)))
+        if mstar2 > 0:
+            n_fc2 = sum(exp_m2.values())
+            zs2.append((sum(observed2.values()) - n_fc2) / math.sqrt(max(n_fc2, 1e-9)))
         probs = forecast_probs(exp_m)
         # S-test: multinomial LL of the observed counts under the model's
         # normalized spatial rates vs the background's — isolates the spatial
@@ -1453,8 +1475,34 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     # significance of the IG (CSEP-style): paired per-origin diffs -> T-test,
     # plus a bootstrap CI resampling origins (the independent unit). A gain
     # with a CI straddling 0 is not a decision.
-    ig_t, ig_p = ig_t_test([m - g for m, g, _ in per_origin]) if per_origin else (None, None)
+    ig_t, ig_p = ig_t_test([m - g for m, g, _, _ in per_origin]) if per_origin else (None, None)
     ig_ci = ig_bootstrap_ci(per_origin) if per_origin else None
+    # holdout-split N-test: the mu span is a tuned hyperparameter, so the span
+    # sweep selects on the HELD-OUT second half of origins (the same discipline
+    # as the weight grid-search) — choosing it on the full walk-forward inflates.
+    # n_fail_frac is the primary miscalibration readout: mean-z can sit near 0
+    # while the tails still fail (0.142 today vs ~0.05 nominal).
+    if params is None and half >= 10 and per_origin:
+        zs_h = [(n - f) / math.sqrt(max(f, 1e-9)) for _, _, n, f in per_origin[half:]]
+        n_z_hold = sum(zs_h) / len(zs_h)
+        n_fail_hold = sum(1 for z in zs_h if abs(z) > 2) / len(zs_h)
+    else:
+        n_z_hold = n_fail_hold = None
+
+    # overdispersion check (the ruler, part 2): Poisson z-scores assume
+    # Var(n) = E[n]; ETAS clustering makes counts overdispersed, which
+    # inflates |z| — a high fail fraction can be a measurement artifact
+    # rather than model hotness. phi = Var_emp(n - n_fc) / mean(n_fc);
+    # corrected z = z / sqrt(phi).
+    n_var_ratio = n_z_mean_od = n_fail_od = None
+    if per_origin:
+        devs = [n - f for _, _, n, f in per_origin]
+        mean_fc = sum(f for _, _, _, f in per_origin) / len(per_origin)
+        if mean_fc > 0:
+            n_var_ratio = sum(d * d for d in devs) / len(devs) / mean_fc
+            sq = math.sqrt(n_var_ratio)
+            n_z_mean_od = sum(zs) / len(zs) / sq if zs else None
+            n_fail_od = sum(1 for z in zs if abs(z) / sq > 2) / len(zs) if zs else None
 
     # ML stacking layer: features per cell from the rate components, logistic
     # trained on the first half of origins, Brier-evaluated on the held-out
@@ -1465,7 +1513,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
 
         def stack_rows(subset):
             rows = []
-            for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region in subset:
+            for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2 in subset:
                 exp = {}
                 for c in set(lam_clim) | set(lam_rec) | set(lam_cl):
                     rn = region_of(c[0], c[1])
@@ -1481,7 +1529,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
                     fd = fault_dists.get(_fault_key(c)) if fault_dists else None
                     rows.append((y, stack_features(p_pois, lam_clim.get(c, 0.0),
                                                    lam_rec.get(c, 0.0),
-                                                   lam_cl.get(c, 0.0), fd),
+                                                   lam_cl.get(c, 0.0), fd,
+                                                   keep=stack_keep),
                                  region_of(c[0], c[1])))
             return rows
 
@@ -1539,7 +1588,15 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             "n_fail_frac": sum(1 for z in zs if abs(z) > 2) / len(zs) if zs else None,
             "reliability": rel,
             "origins": len(origins), "n_target": n_target,
-            "mu_span_days": mu_span_days}
+            "mu_span_days": mu_span_days,
+            "n_z_holdout_mean": n_z_hold, "n_fail_holdout_frac": n_fail_hold,
+            "n_var_ratio": n_var_ratio, "n_z_mean_od": n_z_mean_od,
+            "n_fail_frac_od": n_fail_od,
+            "n_z2_mean": (sum(zs2) / len(zs2) if zs2 else None),
+            "n_fail2_frac": (sum(1 for z in zs2 if abs(z) > 2) / len(zs2) if zs2 else None),
+            "stack_keep": list(stack_keep) if stack_keep else None,
+            "bg_bandwidth_km": bw_km, "mstar2": mstar2 if mstar2 > 0 else None,
+            "mu_final": pr.get("mu"), "mu_at_floor": pr.get("mu_at_floor")}
 
 
 # --------------------------------------------------------------------------- #
@@ -1601,6 +1658,9 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
     ms_span = mu_span_days if mu_span_days is not None else (
         cal.get("mu_span_days") if isinstance(cal, dict) else None)
     pr["mu"] = background_rate_full(events, mc, pr, mu_span_days=ms_span)
+    # stack keep: the live feature vector must match the PUBLISHED weight
+    # vector (an ablated 3-feature stack needs a 3-feature vector at inference)
+    live_keep = tuple(cal["stack_keep"]) if isinstance(cal, dict) and cal.get("stack_keep") else None
     cells = candidate_cells(events, grid_deg)
     t_now = events[-1][1]
     b_region, mc_region = fit_regions(events, b, mc)
@@ -1623,7 +1683,9 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
         cal.get("recent_weight") if isinstance(cal, dict) else None)
     w_rec = RECENT_BG_WEIGHT if w_rec is None else w_rec
     bg_window = [e for e in events if e[1] >= t_now - BG_WINDOW_DAYS]
-    lam_clim = smoothed_background(bg_window, cells, pr["mu"], kern=kern,
+    live_bw = (cal or {}).get("bg_bandwidth_km") if isinstance(cal, dict) else None
+    lam_clim = smoothed_background(bg_window, cells, pr["mu"], bw_km=live_bw or BG_BANDWIDTH_KM,
+                                   kern=kern,
                                    fault_dists=fault_dists, strain_cells=load_strain_cells())
     i0 = len(events)
     while i0 > 0 and events[i0 - 1][1] >= t_now - RECENT_BG_DAYS:
@@ -1646,7 +1708,7 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
         for c, p in top:
             fd = fault_dists.get(_fault_key(c)) if fault_dists else None
             feats = stack_features(p, lam_bg_m.get(c, 0.0), lam_rec.get(c, 0.0),
-                                   lam_cl.get(c, 0.0), fd)
+                                   lam_cl.get(c, 0.0), fd, keep=live_keep)
             p_ml = apply_logit_stack(stack_w, feats) if stack_w else None
             rn = region_of(c[0], c[1])
             cells_out.append({"lat": c[0], "lon": c[1],
@@ -1691,6 +1753,11 @@ def main():
                     help="bootstrap the ETAS fit N times for param uncertainty (slow)")
     ap.add_argument("--bw-sweep", action="store_true",
                     help="sweep background KDE bandwidth and report IG per value")
+    ap.add_argument("--mstar2", type=float, default=0.0, metavar="M",
+                    help="second N-test threshold, e.g. 6.5 (0 = off)")
+    ap.add_argument("--stack-keep", default="", metavar="NAMES",
+                    help="comma list of stack features to keep, e.g. clim,fault"
+                         " (default: all of clim,rec,cl,fault)")
     ap.add_argument("--mu-span", type=float, default=None, metavar="DAYS",
                     help="restrict the background rate-balance span to the last N days "
                          "(ablation probe for the N-test hotness: 1095 = 3-yr)")
@@ -1744,7 +1811,10 @@ def main():
     if not args.no_backtest:
         print("  walk-forward backtest (kernel cache + refit every 90d)...")
         bt = backtest(events, mc, b, args.grid, args.mstar, args.horizon,
-                      mu_span_days=args.mu_span, step_days=args.step_days)
+                      mu_span_days=args.mu_span, step_days=args.step_days,
+                      stack_keep=(tuple(n.strip() for n in args.stack_keep.split(",")
+                                        if n.strip() in STACK_FEAT_NAMES) or None),
+                      mstar2=args.mstar2)
         print(f"\n== backtest ({bt['origins']} origins, {bt['n_target']} target events"
               + (f", mu-span {args.mu_span:g}d" if args.mu_span else "")
               + (f", step {args.step_days:g}d" if args.step_days != 30.0 else "")
@@ -1770,6 +1840,19 @@ def main():
                   f"  (holdout map; live map fit on all pairs)")
         if bt.get("n_z_mean") is not None:
             print(f"  N-test  mean z / |z|>2 fraction  : {bt['n_z_mean']:+.3f} / {bt['n_fail_frac'] * 100:.1f}%")
+        if bt.get("n_z_holdout_mean") is not None:
+            print(f"  N-test  holdout z / fail fraction: {bt['n_z_holdout_mean']:+.3f}"
+                  f" / {bt['n_fail_holdout_frac'] * 100:.1f}%")
+        if bt.get("n_var_ratio") is not None:
+            print(f"  N-test  overdispersion ratio   : {bt['n_var_ratio']:.2f}"
+                  f"  -> z/sqrt(phi) mean {bt['n_z_mean_od']:+.3f}"
+                  f" / fail {bt['n_fail_frac_od'] * 100:.1f}%")
+        if bt.get("n_z2_mean") is not None:
+            print(f"  N-test  M{bt['mstar2']:g}+ mean z / fail   : {bt['n_z2_mean']:+.3f}"
+                  f" / {bt['n_fail2_frac'] * 100:.1f}%")
+        if bt.get("mu_final") is not None:
+            print(f"  final background mu              : {bt['mu_final']:.4f}/day"
+                  + ("  (AT FLOOR — span cannot balance)" if bt.get("mu_at_floor") else ""))
         print("\n  reliability (forecast bin -> observed frequency):\n")
         print(f"    {'bin':>12}  {'n':>7}  {'observed':>9}")
         for k, lb in enumerate(REL_BINS[:-1]):
@@ -1786,6 +1869,8 @@ def main():
                  "etas_weight": bt.get("etas_weight", 1.0),
                  "recent_weight": bt.get("recent_weight", RECENT_BG_WEIGHT),
                  "mu_span_days": args.mu_span,
+                 "stack_keep": list(bt.get("stack_keep") or []),
+                 "bg_bandwidth_km": bt.get("bg_bandwidth_km"),
                  "map": [[round(x, 6), round(y, 6)] for x, y in bt["calibration"]],
                  "regions": {r: [[round(x, 6), round(y, 6)] for x, y in m]
                              for r, m in (bt.get("regions") or {}).items()}},
@@ -1810,15 +1895,27 @@ def main():
              "m_test_mean": bt.get("m_test_mean"), "m_test_under_frac": bt.get("m_test_under_frac"),
              "n_z_mean": bt["n_z_mean"],
              "n_fail_frac": bt["n_fail_frac"], "brier_holdout_raw": bt.get("brier_holdout_raw"),
-             "brier_holdout_cal": bt.get("brier_holdout_cal")}, indent=2))
+             "brier_holdout_cal": bt.get("brier_holdout_cal"),
+             "n_z_holdout_mean": bt.get("n_z_holdout_mean"),
+             "n_fail_holdout_frac": bt.get("n_fail_holdout_frac"),
+             "n_var_ratio": bt.get("n_var_ratio"), "n_z_mean_od": bt.get("n_z_mean_od"),
+             "n_fail_frac_od": bt.get("n_fail_frac_od"),
+             "n_z2_mean": bt.get("n_z2_mean"), "n_fail2_frac": bt.get("n_fail2_frac"),
+             "mu_final": bt.get("mu_final"), "mu_at_floor": bt.get("mu_at_floor")}, indent=2))
         print(f"  skill summary -> {SKILL_FILE.name}\n")
 
     if args.bw_sweep:
-        print("  background bandwidth sweep (IG per bandwidth, walk-forward)...")
+        print("  background bandwidth sweep (the S-test is the discriminator:"
+              " the bandwidth only reshapes spatial allocation):")
         for bw in (50.0, 75.0, 100.0, 150.0):
             bt_bw = backtest(events, mc, b, args.grid, args.mstar, args.horizon, bw_km=bw)
             ig_bw = bt_bw["ig_per_quake"]
-            print(f"    bw={bw:6.1f} km : IG {ig_bw if ig_bw is not None else float('nan'):+.4f} nats"
+            ig_h = bt_bw.get("ig_holdout")
+            s_m = bt_bw.get("s_test_mean")
+            print(f"    bw={bw:6.1f} km : IG {ig_bw if ig_bw is not None else float('nan'):+.4f}"
+                  f" (holdout {ig_h if ig_h is not None else float('nan'):+.4f})"
+                  f"  S {s_m if s_m is not None else float('nan'):+.3f}"
+                  f"  N {bt_bw.get('n_z_mean') if bt_bw.get('n_z_mean') is not None else float('nan'):+.3f}"
                   f"  ({bt_bw['origins']} origins)")
         print()
 

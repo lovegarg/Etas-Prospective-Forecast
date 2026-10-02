@@ -137,3 +137,14 @@ below was fixed before any sweep numbers were seen — do not retro-fit it.
    magnitude (M-test) tests are rate-normalized and should be ~invariant.
    If they move materially across spans, something leaks beyond the scalar —
    stop and investigate.
+6. **Era audit finding (era_audit.py, 2026-10-02):** the M>=5.5 rate IS
+   stationary across eras (rolling-year rate 449/yr at 3-10yr, 483-486/yr at
+   20-40yr — the ~8% excess is the 2011-2015 Tohoku sequence), so a mu-span
+   change moves mu by at most ~8% and the ablation largely nulls by
+   construction (run 1 confirmed: every metric identical to full history).
+   BUT the Gutenberg-Richter b DIFFERS by era: backfill 1.06 vs modern
+   1.12-1.17 — the global b (fitted on the full catalog, dominated by the
+   backfill's 21k events) is pulled low, making p_ge too fat for the modern
+   era. That is a TEMPORAL b-effect the per-region b refit cannot see; the
+   candidate fix is fitting b on a modern-network window (post-2010), not a
+   mu-span change.
