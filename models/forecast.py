@@ -1538,7 +1538,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             "n_z_mean": sum(zs) / len(zs) if zs else None,
             "n_fail_frac": sum(1 for z in zs if abs(z) > 2) / len(zs) if zs else None,
             "reliability": rel,
-            "origins": len(origins), "n_target": n_target}
+            "origins": len(origins), "n_target": n_target,
+            "mu_span_days": mu_span_days}
 
 
 # --------------------------------------------------------------------------- #
@@ -1582,7 +1583,7 @@ def aftershock_watch(events, mc, b, params, b_region=None,
 
 
 def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal=None,
-                      etas_weight=None, recent_weight=None):
+                      etas_weight=None, recent_weight=None, mu_span_days=None):
     """One MLE fit + one background/trigger build, forecasts at every horizon
     in `horizons` (they share the rate components — only the Poisson mean ×
     horizon differs). Returns (params, {horizon: [top cells]}) with calibrated
@@ -1595,7 +1596,11 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
         raise SystemExit("ETAS MLE failed — need more events")
     if "K_region" not in pr:
         pr["K_region"] = fit_region_k(events, mc, pr)
-    pr["mu"] = background_rate_full(events, mc, pr)
+    # mu span: explicit arg wins; otherwise the value persisted in
+    # calibration.json — so live and backtest measure with the same mu
+    ms_span = mu_span_days if mu_span_days is not None else (
+        cal.get("mu_span_days") if isinstance(cal, dict) else None)
+    pr["mu"] = background_rate_full(events, mc, pr, mu_span_days=ms_span)
     cells = candidate_cells(events, grid_deg)
     t_now = events[-1][1]
     b_region, mc_region = fit_regions(events, b, mc)
@@ -1780,6 +1785,7 @@ def main():
                  "n_pairs": bt["n_target"],
                  "etas_weight": bt.get("etas_weight", 1.0),
                  "recent_weight": bt.get("recent_weight", RECENT_BG_WEIGHT),
+                 "mu_span_days": args.mu_span,
                  "map": [[round(x, 6), round(y, 6)] for x, y in bt["calibration"]],
                  "regions": {r: [[round(x, 6), round(y, 6)] for x, y in m]
                              for r, m in (bt.get("regions") or {}).items()}},
@@ -1796,6 +1802,7 @@ def main():
              "ig_t_stat": bt.get("ig_t_stat"), "ig_p_value": bt.get("ig_p_value"),
              "ig_ci": bt.get("ig_ci"),
              "etas_weight": bt.get("etas_weight"), "recent_weight": bt.get("recent_weight"),
+             "mu_span_days": args.mu_span,
              "stack_weights": bt.get("stack_weights"),
              "brier_stack_holdout": bt.get("brier_stack_holdout"),
              "brier_poiss_holdout": bt.get("brier_poiss_holdout"),
