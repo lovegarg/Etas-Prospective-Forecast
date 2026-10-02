@@ -103,3 +103,37 @@ python3 models/forecast.py --bootstrap 50           # bootstrapped param uncerta
   bins with n<20 are noise; do not read them.
 - Cell-level forecasts assume within-cell homogeneity — 2° cells mix
   onshore/offshore sources; finer grids need denser catalogs.
+
+## mu-span ablation: acceptance rule (committed BEFORE the sweep ran)
+The `--mu-span DAYS` flag restricts the background rate-balance span (a
+*rolling* window back from each origin). The full span reaches back into the
+1964+ M5.5 backfill stratum, which is the suspected source of the N-test
+hotness (n_z_mean -0.970, n_fail_frac 14.2% vs ~5% nominal at D14). The rule
+below was fixed before any sweep numbers were seen — do not retro-fit it.
+
+1. **Full re-calibration per span.** Each span runs a complete `backtest()`:
+   frames built under the span's mu, then the ensemble weight grid-search,
+   the ML stack fit, and the calibration maps all re-fit on those frames.
+   Never swap the scalar under stale weights — that measures "new mu with
+   stale weights," not "new mu".
+2. **Selection is out-of-sample.** Pick on the **holdout** metrics —
+   `n_z_holdout_mean` / `n_fail_holdout_frac` (the second half of origins)
+   and `ig_holdout` — then confirm in-sample. Choosing the span on the same
+   walk-forward you report inflates it (the span is a tuned hyperparameter).
+3. **Acceptance (largest-that-passes):** among spans where
+   `n_fail_holdout_frac <= 0.08` (nominal 5% + sampling noise) and
+   `|n_z_holdout_mean| <= 1`, and `ig_holdout >= ` the D14 baseline
+   (+0.0053 nats/quake, no regression) — pick the **largest** span. A span
+   that overshoots to z=+1.3 is NOT better than z=-0.3. Largest-that-passes
+   keeps the mu estimate as stable as possible. Track `n_fail_frac` (not
+   just mean-z) as the primary miscalibration readout — mean-z can sit near
+   0 while the tails still fail.
+4. **Origin set identical across spans.** Compare on the origin intersection
+   (`origins`/`n_target` must match the baseline), and eyeball `mu_final` +
+   `mu_at_floor` — a short span that cannot balance pins mu to the
+   0.05*lam_obs floor and its row is not apples-to-apples.
+5. **S-test/M-test are invariance checks.** Rescaling mu moves only the
+   rate-sensitive tests (N-test, Brier/IG); the spatial (S-test) and
+   magnitude (M-test) tests are rate-normalized and should be ~invariant.
+   If they move materially across spans, something leaks beyond the scalar —
+   stop and investigate.
