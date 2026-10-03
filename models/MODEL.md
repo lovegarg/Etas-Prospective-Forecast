@@ -57,6 +57,19 @@ current top-risk cells (P(M>=6.0, 30d)):
 - Background rates are sane (Tohoku region tops at ~1.9%/30d for M≥6).
 
 **Doesn't work (honest finding):**
+- **The mu-span ablation is structurally null** — every span (3/5/10/15/20-yr)
+  produced bit-identical metrics (IG, z, weights, AND mu = 0.8898/day exactly,
+  mu_at_floor false). The mechanism (background_rate_full's rate balance): mu
+  = (observed − triggered)/span = the non-triggered event density, which is
+  window-invariant for a stationary catalog — and the era audit confirms the
+  M≥5.5 rate IS stationary. The premise (span → mu) was wrong from the start;
+  the backfill stratum is not the hotness source. Do not re-run this probe.
+- **The N-test fail rate was a measurement artifact** — Poisson z-scores
+  assume Var(n) = E[n]; ETAS clustering makes counts overdispersed (phi=2.20
+  at M5.8), which inflates |z| ~1.48x. The raw 14.2% fail rate collapses to
+  0.7% under the overdispersion-corrected ruler. Per-threshold phi is now
+  estimated (phi at M6.5 computed separately — overdispersion is
+  magnitude-dependent); the holdout's phi comes from the training origins.
 - **The clustering term adds zero skill** (−0.1% at M≥6/30d, −0.2% at
   M≥5.5/7d) — grid search collapses to the smallest K, i.e. to the
   background-only baseline. Two causes:
@@ -137,6 +150,18 @@ below was fixed before any sweep numbers were seen — do not retro-fit it.
    magnitude (M-test) tests are rate-normalized and should be ~invariant.
    If they move materially across spans, something leaks beyond the scalar —
    stop and investigate.
+6. **The probes are tests, not the result.** Ten probes (mu-span x5, mstar2,
+   stack-keep variants, bw-sweep, b-span) touch the SAME frozen holdout slice
+   (frames[half:]) — the eventual "X passes the N-test" claim is evaluated
+   exactly ONCE, at the end, on the single chosen configuration, and that
+   number is what skill.json records. In-flight runs' holdout numbers are
+   selection diagnostics; never let the chosen-on metric become the
+   reported-as metric.
+7. **Regional calibration bins are empirical-Bayes pooled** (weight n/(n+20)
+   toward the global map): sparse regions' alert-driving high-prob bins were
+   1-of-2 / 1-of-3 samples that transformed LIVE probabilities — a bug, not a
+   tuning knob. MODEL.md's "don't read bins with n<20" is now enforced in
+   code, not just in prose.
 6. **Era audit finding (era_audit.py, 2026-10-02):** the M>=5.5 rate IS
    stationary across eras (rolling-year rate 449/yr at 3-10yr, 483-486/yr at
    20-40yr — the ~8% excess is the 2011-2015 Tohoku sequence), so a mu-span

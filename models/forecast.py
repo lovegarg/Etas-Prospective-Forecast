@@ -1099,12 +1099,13 @@ def ig_bootstrap_ci(per_origin, n_boot=1000, seed=42):
 # --------------------------------------------------------------------------- #
 def fit_calibration(pairs, n_bins=10, top_frac=0.005, top_bins=4):
     """Bin-wise calibration map from (prob, observed) pairs, isotonic-smoothed
-    (pool-adjacent-violators) so it stays monotone. Returns [[p_model, p_cal]]
-    anchor points — apply_calibration() interpolates between them and clamps
-    outside. Bulk bins are equal-count over the bottom (1-top_frac) of
-    forecasts; the rare, alert-driving high probabilities (top `top_frac`)
-    get their own equal-count bins so they are corrected with the same
-    resolution as the bulk — the global map under-corrected them ~4-5x."""
+    (pool-adjacent-violators) so it stays monotone. Returns [[p_model, p_cal,
+    n]] anchor points (n = the bin count — the empirical-Bayes shrink uses it);
+    apply_calibration() interpolates between them and clamps outside. Bulk bins
+    are equal-count over the bottom (1-top_frac) of forecasts; the rare,
+    alert-driving high probabilities (top `top_frac`) get their own equal-count
+    bins so they are corrected with the same resolution as the bulk — the
+    global map under-corrected them ~4-5x."""
     if not pairs or len(pairs) < 100:
         return None
     pairs = sorted(pairs)
@@ -1129,7 +1130,7 @@ def fit_calibration(pairs, n_bins=10, top_frac=0.005, top_bins=4):
                 i -= 1
         else:
             i += 1
-    return [[b[0], b[1]] for b in blocks]
+    return [[b[0], b[1], b[2]] for b in blocks]
 
 
 def apply_calibration(prob, cal, region_map=None, region=None):
@@ -1147,18 +1148,50 @@ def apply_calibration(prob, cal, region_map=None, region=None):
     if prob >= m[-1][0]:
         return m[-1][1]
     for i in range(len(m) - 1):
-        x0, y0 = m[i]
-        x1, y1 = m[i + 1]
+        x0, y0 = m[i][0], m[i][1]
+        x1, y1 = m[i + 1][0], m[i + 1][1]
         if x0 <= prob <= x1:
             return y0 + (prob - x0) * (y1 - y0) / (x1 - x0) if x1 > x0 else y1
     return prob
 
 
+def shrink_map_toward_global(regional_map, global_map, k=20.0):
+    """Empirical-Bayes pooling: each regional bin's observed rate shrinks
+    toward the global map's rate at the same x with weight n/(n+k). A sparse
+    region's alert-driving high-prob bins are 1-of-2 / 1-of-3 samples — noise
+    — and apply_calibration runs LIVE forecasts through them, so tiny-n bins
+    must not override the global transform. MODEL.md says don't read bins with
+    n<20; this makes the code honor it (k = 20 = that floor). The varying
+    per-bin shrink weights can themselves create violators, so a final PAV
+    pass re-pools the result into a monotone map."""
+    if not regional_map or not global_map:
+        return regional_map
+    blocks = []
+    for blk in regional_map:
+        x, y = blk[0], blk[1]
+        n = blk[2] if len(blk) > 2 else 0.0
+        y_g = apply_calibration(x, global_map)
+        blocks.append([x, (n * y + k * y_g) / (n + k) if (n + k) > 0 else y, n + k])
+    i = 0
+    while i < len(blocks) - 1:
+        if blocks[i][1] > blocks[i + 1][1]:                    # violator: pool
+            w1, w2 = blocks[i][2], blocks[i + 1][2]
+            y = (blocks[i][1] * w1 + blocks[i + 1][1] * w2) / (w1 + w2)
+            blocks[i] = [blocks[i][0], y, w1 + w2]
+            del blocks[i + 1]
+            if i > 0:
+                i -= 1
+        else:
+            i += 1
+    return [[b[0], b[1]] for b in blocks]
+
+
 def fit_calibration_regions(pairs_region, n_bins=10, top_frac=0.005, top_bins=4, min_pairs=100):
     """Per-region calibration maps + the global fallback. pairs_region:
-    [(prob, y, region)]. Regions with < min_pairs pairs keep the global map.
-    The global map under-corrected region-specific bias; the per-region maps
-    sharpen exactly where the alert-driving high probabilities live."""
+    [(prob, y, region)]. Regions with < min_pairs pairs keep the global map;
+    every regional bin is empirical-Bayes-shrunk toward the global map with
+    weight n/(n+20) — sparse regions' 1-of-2/1-of-3 high-prob bins are noise
+    that otherwise transforms live probabilities."""
     global_map = fit_calibration([(p, y) for p, y, _ in pairs_region], n_bins, top_frac, top_bins)
     by_region = {}
     for p, y, r in pairs_region:
@@ -1169,7 +1202,7 @@ def fit_calibration_regions(pairs_region, n_bins=10, top_frac=0.005, top_bins=4,
         if len(pairs) >= min_pairs:
             m = fit_calibration(pairs, n_bins, top_frac, top_bins)
             if m:
-                regions[r] = m
+                regions[r] = shrink_map_toward_global(m, global_map)
     return global_map, regions
 
 
@@ -1433,6 +1466,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     per_origin = []                              # (ll_model, ll_bg, n_observed, n_fc) per origin
     n_target2 = 0
     n_fc2_total = 0.0
+    per_origin2 = []                             # (n_observed, n_fc) at mstar2 — per-threshold phi
     s_pos = m_under = m_n = 0
     for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2 in frames:
         exp_m, exp_bg, exp_m2 = {}, {}, {}
@@ -1464,6 +1498,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         if mstar2 > 0:
             n_fc2 = sum(exp_m2.values())
             n_fc2_total += n_fc2
+            per_origin2.append((sum(observed2.values()), sum(exp_m2.values())))
             zs2.append((sum(observed2.values()) - n_fc2) / math.sqrt(max(n_fc2, 1e-9)))
         probs = forecast_probs(exp_m)
         # S-test: multinomial LL of the observed counts under the model's
@@ -1512,10 +1547,21 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     # as the weight grid-search) — choosing it on the full walk-forward inflates.
     # n_fail_frac is the primary miscalibration readout: mean-z can sit near 0
     # while the tails still fail (0.142 today vs ~0.05 nominal).
+    n_z_hold_od = n_fail_hold_od = None
     if params is None and half >= 10 and per_origin:
         zs_h = [(n - f) / math.sqrt(max(f, 1e-9)) for _, _, n, f in per_origin[half:]]
         n_z_hold = sum(zs_h) / len(zs_h)
         n_fail_hold = sum(1 for z in zs_h if abs(z) > 2) / len(zs_h)
+        # phi for the HOLDOUT comes from the TRAINING origins (the first half)
+        # — the holdout slice is too thin to pin the dispersion, and
+        # estimating phi on the slice it corrects is circular.
+        devs_t = [n - f for _, _, n, f in per_origin[:half]]
+        mean_fc_t = sum(f for _, _, _, f in per_origin[:half]) / len(per_origin[:half])
+        if mean_fc_t > 0:
+            phi_train = sum(d * d for d in devs_t) / len(devs_t) / mean_fc_t
+            sq_t = math.sqrt(phi_train)
+            n_z_hold_od = n_z_hold / sq_t
+            n_fail_hold_od = sum(1 for z in zs_h if abs(z) / sq_t > 2) / len(zs_h)
     else:
         n_z_hold = n_fail_hold = None
 
@@ -1533,6 +1579,21 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             sq = math.sqrt(n_var_ratio)
             n_z_mean_od = sum(zs) / len(zs) / sq if zs else None
             n_fail_od = sum(1 for z in zs if abs(z) / sq > 2) / len(zs) if zs else None
+
+    # per-threshold phi: overdispersion is magnitude-dependent — M>=6.5 counts
+    # are far less inflated by within-catalog aftershock bursts (sparser, less
+    # clustered in count terms), so phi at 6.5 is almost certainly closer to 1.
+    # Reusing phi_5.8 over-shrinks z_6.5 and misreads the fingerprint. Each
+    # threshold gets its own phi.
+    n_var_ratio2 = n_z_mean_od2 = n_fail_od2 = None
+    if per_origin2:
+        devs2 = [n - f for n, f in per_origin2]
+        mean_fc2 = sum(f for _, f in per_origin2) / len(per_origin2)
+        if mean_fc2 > 0:
+            n_var_ratio2 = sum(d * d for d in devs2) / len(devs2) / mean_fc2
+            sq2 = math.sqrt(n_var_ratio2)
+            n_z_mean_od2 = sum(zs2) / len(zs2) / sq2 if zs2 else None
+            n_fail_od2 = sum(1 for z in zs2 if abs(z) / sq2 > 2) / len(zs2) if zs2 else None
 
     # ML stacking layer: features per cell from the rate components, logistic
     # trained on the first half of origins, Brier-evaluated on the held-out
@@ -1622,6 +1683,9 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             "n_z_holdout_mean": n_z_hold, "n_fail_holdout_frac": n_fail_hold,
             "n_var_ratio": n_var_ratio, "n_z_mean_od": n_z_mean_od,
             "n_fail_frac_od": n_fail_od,
+            "n_var_ratio2": n_var_ratio2, "n_z_mean_od2": n_z_mean_od2,
+            "n_fail_frac_od2": n_fail_od2,
+            "n_z_holdout_od": n_z_hold_od, "n_fail_holdout_od": n_fail_hold_od,
             "n_z2_mean": (sum(zs2) / len(zs2) if zs2 else None),
             "n_fail2_frac": (sum(1 for z in zs2 if abs(z) > 2) / len(zs2) if zs2 else None),
             "n_fc_mean": (sum(f for _, _, _, f in per_origin) / len(per_origin)
@@ -1919,6 +1983,18 @@ def main():
             print(f"  N-test  overdispersion ratio   : {bt['n_var_ratio']:.2f}"
                   f"  -> z/sqrt(phi) mean {bt['n_z_mean_od']:+.3f}"
                   f" / fail {bt['n_fail_frac_od'] * 100:.1f}%")
+        if bt.get("n_var_ratio2") is not None:
+            print(f"  N-test  overdispersion M{bt['mstar2']:g}+  : {bt['n_var_ratio2']:.2f}"
+                  f"  -> z/sqrt(phi) mean {bt['n_z_mean_od2']:+.3f}"
+                  f" / fail {bt['n_fail_frac_od2'] * 100:.1f}%")
+        if bt.get("n_fc_mean") and bt.get("n_target"):
+            line = f"  N-test  over-prediction ratio  : {bt['n_fc_mean'] / bt['n_target']:.2f}"
+            if bt.get("n_target2") and bt.get("n_fc2_mean"):
+                line += f"  | M{bt['mstar2']:g}+: {bt['n_fc2_mean'] / bt['n_target2']:.2f}"
+            print(line + "  (phi-independent — the mechanism fingerprint)")
+        if bt.get("n_z_holdout_od") is not None:
+            print(f"  N-test  holdout z (train-phi)  : {bt['n_z_holdout_od']:+.3f}"
+                  f" / fail {bt['n_fail_holdout_od'] * 100:.1f}%")
         if bt.get("n_z2_mean") is not None:
             print(f"  N-test  M{bt['mstar2']:g}+ mean z / fail   : {bt['n_z2_mean']:+.3f}"
                   f" / {bt['n_fail2_frac'] * 100:.1f}%")
@@ -1946,8 +2022,8 @@ def main():
                  "mu_span_days": args.mu_span,
                  "stack_keep": list(bt.get("stack_keep") or []),
                  "bg_bandwidth_km": bt.get("bg_bandwidth_km"),
-                 "map": [[round(x, 6), round(y, 6)] for x, y in bt["calibration"]],
-                 "regions": {r: [[round(x, 6), round(y, 6)] for x, y in m]
+                 "map": [[round(x, 6), round(y, 6)] for x, y, *_ in bt["calibration"]],
+                 "regions": {r: [[round(x, 6), round(y, 6)] for x, y, *_ in m]
                              for r, m in (bt.get("regions") or {}).items()}},
                 indent=2))
             n_regions = len(bt.get("regions") or {})
@@ -1975,6 +2051,10 @@ def main():
              "n_fail_holdout_frac": bt.get("n_fail_holdout_frac"),
              "n_var_ratio": bt.get("n_var_ratio"), "n_z_mean_od": bt.get("n_z_mean_od"),
              "n_fail_frac_od": bt.get("n_fail_frac_od"),
+             "n_var_ratio2": bt.get("n_var_ratio2"), "n_z_mean_od2": bt.get("n_z_mean_od2"),
+             "n_fail_frac_od2": bt.get("n_fail_frac_od2"),
+             "n_z_holdout_od": bt.get("n_z_holdout_od"),
+             "n_fail_holdout_od": bt.get("n_fail_holdout_od"),
              "n_z2_mean": bt.get("n_z2_mean"), "n_fail2_frac": bt.get("n_fail2_frac"),
              "n_fc_mean": bt.get("n_fc_mean"), "n_fc2_mean": bt.get("n_fc2_mean"),
              "n_target2": bt.get("n_target2"), "b_span_days": args.b_span,
