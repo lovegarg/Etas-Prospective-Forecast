@@ -1868,6 +1868,9 @@ def main():
     ap.add_argument("--mu-span", type=float, default=None, metavar="DAYS",
                     help="restrict the background rate-balance span to the last N days "
                          "(ablation probe for the N-test hotness: 1095 = 3-yr)")
+    ap.add_argument("--bg-bandwidth", type=float, default=None, metavar="KM",
+                    help="background KDE bandwidth (default 75; the bw-sweep found "
+                         "IG rises monotonically to 150 — extend before adopting)")
     ap.add_argument("--b-span", type=float, default=None, metavar="DAYS",
                     help="fit b (and its own MAXC Mc) on the modern-network window "
                          "(post-2010, capped at N days) — bias-correction for the "
@@ -1950,7 +1953,8 @@ def main():
                       mu_span_days=args.mu_span, step_days=args.step_days,
                       stack_keep=(tuple(n.strip() for n in args.stack_keep.split(",")
                                         if n.strip() in STACK_FEAT_NAMES) or None),
-                      mstar2=args.mstar2, b_span_days=args.b_span)
+                      mstar2=args.mstar2, b_span_days=args.b_span,
+                      bw_km=args.bg_bandwidth or BG_BANDWIDTH_KM)
         print(f"\n== backtest ({bt['origins']} origins, {bt['n_target']} target events"
               + (f", mu-span {args.mu_span:g}d" if args.mu_span else "")
               + (f", step {args.step_days:g}d" if args.step_days != 30.0 else "")
