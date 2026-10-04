@@ -2070,10 +2070,12 @@ def main():
                   f"  -> z/sqrt(phi) mean {bt['n_z_mean_od2']:+.3f}"
                   f" / fail {bt['n_fail_frac_od2'] * 100:.1f}%")
         if bt.get("n_fc_mean") and bt.get("n_target"):
-            line = f"  N-test  over-prediction ratio  : {bt['n_fc_mean'] / bt['n_target']:.2f}"
+            n_orig = bt.get("origins") or 1
+            line = (f"  N-test  over-prediction ratio  :"
+                    f" {bt['n_fc_mean'] / (bt['n_target'] / n_orig):.2f}")
             if bt.get("n_target2") and bt.get("n_fc2_mean"):
-                line += f"  | M{bt['mstar2']:g}+: {bt['n_fc2_mean'] / bt['n_target2']:.2f}"
-            print(line + "  (phi-independent — the mechanism fingerprint)")
+                line += f"  | M{bt['mstar2']:g}+: {bt['n_fc2_mean'] / (bt['n_target2'] / n_orig):.2f}"
+            print(line + "  (per-origin n_fc/n_obs — phi-independent, the mechanism fingerprint)")
         if bt.get("n_z_holdout_od") is not None:
             print(f"  N-test  holdout z (train-phi)  : {bt['n_z_holdout_od']:+.3f}"
                   f" / fail {bt['n_fail_holdout_od'] * 100:.1f}%")
