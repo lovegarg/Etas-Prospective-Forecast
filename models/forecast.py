@@ -45,7 +45,8 @@ MODERN_ERA_YEAR = 2010.0                       # completeness audit: post-2010 =
                                                # uncontaminated modern network
 MODERN_ERA_DAY = (MODERN_ERA_YEAR - 1970.0) * 365.25 - EPOCH_OFFSET_DAYS
 
-BBOX = (-60.0, 70.0, -180.0, 180.0)          # global (excl. poles)
+BBOX = (-90.0, 90.0, -180.0, 180.0)           # full world — the poles are aseismic
+                                              # (no events -> no cells -> no memory cost)
 BG_WINDOW_DAYS = 100.0 * 365.25              # background climatology: full catalog (M>=5.5 backfilled to 1964)
 TRIG_WINDOW_DAYS = 500.0                      # aftershock triggering lookback (cost bound)
 MLE_FIT_DAYS = 3.0 * 365.25                   # fit temporal ETAS on the recent window (cost bound; params ~stationary)
@@ -1414,6 +1415,21 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
                 observed[cc] = observed.get(cc, 0) + 1
                 if mstar2 > 0 and mag >= mstar2:
                     observed2[cc] = observed2.get(cc, 0) + 1
+        # memory-lean frames: cells whose total expected contribution is
+        # below ~1e-5 events per window contribute ~0 to every metric — the
+        # IG cancels exactly between model and background (both drop the same
+        # cells), the N-test reads the full observed dicts, and the S-test /
+        # reliability are observed-driven (cells with observed counts are
+        # always kept). Dropping the far-field kernel tails keeps the frames
+        # to the meaningful cells — the difference between a 752-origin run
+        # fitting and a 1500-origin run OOMing on the 11GB box.
+        keep_cells = {c for c in set(lam_clim) | set(lam_rec) | set(lam_cl)
+                      if observed.get(c, 0) > 0
+                      or (lam_clim.get(c, 0.0) + lam_rec.get(c, 0.0)
+                          + lam_cl.get(c, 0.0)) * horizon_days >= 1e-5}
+        lam_clim = {c: v for c, v in lam_clim.items() if c in keep_cells}
+        lam_rec = {c: v for c, v in lam_rec.items() if c in keep_cells}
+        lam_cl = {c: v for c, v in lam_cl.items() if c in keep_cells}
         frames.append((lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2))
 
     if not frames:
