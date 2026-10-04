@@ -2152,6 +2152,7 @@ def main():
                  "recent_weight": bt.get("recent_weight", RECENT_BG_WEIGHT),
                  "mu_span_days": args.mu_span,
                  "stack_keep": list(bt.get("stack_keep") or []),
+                 "stack_weights": bt.get("stack_weights"),
                  "bg_bandwidth_km": bt.get("bg_bandwidth_km"),
                  "map": [[round(x, 6), round(y, 6)] for x, y, *_ in bt["calibration"]],
                  "regions": {r: [[round(x, 6), round(y, 6)] for x, y, *_ in m]
