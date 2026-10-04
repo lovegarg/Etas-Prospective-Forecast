@@ -1313,7 +1313,7 @@ def apply_logit_stack(w, feats):
 
 def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_days=30.0,
              refit_days=90.0, bw_km=BG_BANDWIDTH_KM, mu_span_days=None, stack_keep=None,
-             mstar2=0.0, b_span_days=None):
+             mstar2=0.0, b_span_days=None, shuffle_n=0):
     """Walk-forward: at each origin, fit/refit background + triggering on the
     past, forecast the next horizon, score by Poisson LL (model vs smoothed
     background) and accumulate a reliability table.
@@ -1351,12 +1351,14 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
 
     # pass 1: per-origin background components + triggering rate + observed
     frames = []            # (lam_clim, lam_rec, lam_cl, observed, b_region, mc_region)
+    origin_times = []      # parallel to frames — the shuffle null re-scores by origin window
     pr = None
     last_fit = None
     b_region = mc_region = None
     idx = 0                                      # events[:idx] = train (times sorted)
     r_idx = 0                                    # events[r_idx:idx] = last RECENT_BG_DAYS
     for t in origins:
+        origin_times.append(t)
         while idx < len(times) and times[idx] < t:
             idx += 1
         if idx < 50:
@@ -1423,6 +1425,14 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     # added components bring (the earlier design hid the recent component
     # inside the null and read zero by construction).
     half = len(frames) // 2
+    # three-way split (train / select / final-test): the weight grid-search
+    # fits on the first third, the bw/hyperparameter SELECTION reads the
+    # middle third, and the FINAL reported number comes from the last third —
+    # untouched by any selection. Reporting a holdout statistic that also
+    # selected the hyperparameter is optimistically biased (the max over 6
+    # bandwidths is a selection statistic).
+    t1 = len(frames) // 3
+    t2 = 2 * len(frames) // 3
 
     def ig_proxy(s, w_rec, subset):
         """IG (model vs pure climatology) over the cells where the added
@@ -1455,12 +1465,13 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     if params is None and half >= 10:
         # honest evaluation: fit on the first half only, score the second half
         s_honest, w_honest = max(((s, w) for s in s_grid for w in w_grid),
-                                 key=lambda sw: ig_proxy(sw[0], sw[1], frames[:half]))
+                                 key=lambda sw: ig_proxy(sw[0], sw[1], frames[:t1]))
 
     # pass 2: final metrics at the fitted weights
     ll_model = ll_bg = 0.0
     n_target = 0
     model_pairs, pairs_region = [], []
+    exp_m_cache, exp_bg_cache = [], []           # the shuffle null re-scores these, no p_ge recompute
     rel = {lb: [0, 0] for lb in REL_BINS[:-1]}
     zs, zs2, s_deltas, m_resids = [], [], [], []
     per_origin = []                              # (ll_model, ll_bg, n_observed, n_fc) per origin
@@ -1488,6 +1499,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         ll_bg_f = poisson_loglik(exp_bg, observed)
         ll_model += ll_m
         ll_bg += ll_bg_f
+        exp_m_cache.append(dict(exp_m))
+        exp_bg_cache.append(dict(exp_bg))
         n_target += sum(observed.values())
         n_target2 += sum(observed2.values())
         per_origin.append((ll_m, ll_bg_f, sum(observed.values()), sum(exp_m.values())))
@@ -1536,7 +1549,11 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
                     rel[lb][1] += y
                     break
     ig = (ll_model - ll_bg) / n_target if n_target else None
-    ig_holdout = ig_proxy(s_honest, w_honest, frames[half:]) if params is None and half >= 10 else None
+    # ig_holdout = the SELECTION slice (middle third): the bw/hyperparameter
+    # sweep reads THIS — it is a selection statistic, not the reported number.
+    # ig_final_test = the untouched final third: THE reported number.
+    ig_holdout = ig_proxy(s_honest, w_honest, frames[t1:t2]) if params is None and t1 >= 10 else None
+    ig_final_test = ig_proxy(s_honest, w_honest, frames[t2:]) if params is None and t2 >= 10 else None
     # significance of the IG (CSEP-style): paired per-origin diffs -> T-test,
     # plus a bootstrap CI resampling origins (the independent unit). A gain
     # with a CI straddling 0 is not a decision.
@@ -1548,15 +1565,15 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     # n_fail_frac is the primary miscalibration readout: mean-z can sit near 0
     # while the tails still fail (0.142 today vs ~0.05 nominal).
     n_z_hold_od = n_fail_hold_od = None
-    if params is None and half >= 10 and per_origin:
-        zs_h = [(n - f) / math.sqrt(max(f, 1e-9)) for _, _, n, f in per_origin[half:]]
+    if params is None and t1 >= 10 and per_origin:
+        zs_h = [(n - f) / math.sqrt(max(f, 1e-9)) for _, _, n, f in per_origin[t1:t2]]
         n_z_hold = sum(zs_h) / len(zs_h)
         n_fail_hold = sum(1 for z in zs_h if abs(z) > 2) / len(zs_h)
-        # phi for the HOLDOUT comes from the TRAINING origins (the first half)
-        # — the holdout slice is too thin to pin the dispersion, and
-        # estimating phi on the slice it corrects is circular.
-        devs_t = [n - f for _, _, n, f in per_origin[:half]]
-        mean_fc_t = sum(f for _, _, _, f in per_origin[:half]) / len(per_origin[:half])
+        # phi for the SELECTION slice comes from the TRAINING origins (the
+        # first third) — the selection slice is too thin to pin the
+        # dispersion, and estimating phi on the slice it corrects is circular.
+        devs_t = [n - f for _, _, n, f in per_origin[:t1]]
+        mean_fc_t = sum(f for _, _, _, f in per_origin[:t1]) / len(per_origin[:t1])
         if mean_fc_t > 0:
             phi_train = sum(d * d for d in devs_t) / len(devs_t) / mean_fc_t
             sq_t = math.sqrt(phi_train)
@@ -1564,6 +1581,17 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             n_fail_hold_od = sum(1 for z in zs_h if abs(z) / sq_t > 2) / len(zs_h)
     else:
         n_z_hold = n_fail_hold = None
+    # final-third N-test: THE reported number's calibration check — same
+    # train-phi correction, applied to the untouched slice.
+    n_z_final = n_fail_final = None
+    if params is None and t2 >= 10 and per_origin:
+        zs_f = [(n - f) / math.sqrt(max(f, 1e-9)) for _, _, n, f in per_origin[t2:]]
+        n_z_final = sum(zs_f) / len(zs_f)
+        n_fail_final = sum(1 for z in zs_f if abs(z) > 2) / len(zs_f)
+        if n_z_hold_od is not None:
+            sq_t = math.sqrt(phi_train)
+            n_z_final = n_z_final / sq_t
+            n_fail_final = sum(1 for z in zs_f if abs(z) / sq_t > 2) / len(zs_f)
 
     # overdispersion check (the ruler, part 2): Poisson z-scores assume
     # Var(n) = E[n]; ETAS clustering makes counts overdispersed, which
@@ -1594,6 +1622,44 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             sq2 = math.sqrt(n_var_ratio2)
             n_z_mean_od2 = sum(zs2) / len(zs2) / sq2 if zs2 else None
             n_fail_od2 = sum(1 for z in zs2 if abs(z) / sq2 > 2) / len(zs2) if zs2 else None
+
+    # spatially-shuffled null: permute the epicenters' cells across the catalog
+    # (keeping each event's time) — destroys the space-time association. The
+    # model's expected counts are FIXED (fitted on the real data); the shuffled
+    # observed re-scores the IG from the caches (no p_ge recompute, so this is
+    # cheap). If the real IG sits above the shuffled distribution, the spatial
+    # allocation is real — this is what separates "better spatial forecast"
+    # from "gave up and predicted the base rate" on a wide-bandwidth field.
+    ig_shuffle_p = None
+    if shuffle_n > 0 and len(frames) >= 20 and ig is not None:
+        import random
+        rng = random.Random(12345)
+        cells_pre = [cell_of(ev[2], ev[3], grid_deg) for ev in events]
+        igs_shuf = []
+        for _ in range(shuffle_n):
+            perm = cells_pre[:]
+            rng.shuffle(perm)
+            ll_m_s = ll_bg_s = 0.0
+            n_t_s = 0
+            j0 = 0
+            for fi, t in enumerate(origin_times):
+                while j0 < len(events) and events[j0][1] < t:
+                    j0 += 1
+                j1 = j0
+                obs_s = {}
+                while j1 < len(events) and events[j1][1] < t + horizon_days:
+                    if events[j1][4] >= mstar:
+                        cc = perm[j1]
+                        obs_s[cc] = obs_s.get(cc, 0) + 1
+                    j1 += 1
+                ll_m_s += poisson_loglik(exp_m_cache[fi], obs_s)
+                ll_bg_s += poisson_loglik(exp_bg_cache[fi], obs_s)
+                n_t_s += sum(obs_s.values())
+            if n_t_s:
+                igs_shuf.append((ll_m_s - ll_bg_s) / n_t_s)
+        igs_shuf.sort()
+        ig_shuffle_p = (sum(1 for v in igs_shuf if v >= ig) / len(igs_shuf)
+                        if igs_shuf else None)
 
     # ML stacking layer: features per cell from the rate components, logistic
     # trained on the first half of origins, Brier-evaluated on the held-out
@@ -1663,6 +1729,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     brier_cal = brier([(apply_calibration(p, cal_hold, regions_hold, r), y)
                        for p, y, r in pairs_region[half_pairs:]])
     return {"ig_per_quake": ig, "ig_holdout": ig_holdout, "ll_model": ll_model, "ll_bg": ll_bg,
+            "ig_final_test": ig_final_test,
+            "n_z_final": n_z_final, "n_fail_final_frac": n_fail_final,
             "ig_t_stat": ig_t, "ig_p_value": ig_p, "ig_ci": ig_ci,
             "brier": brier(model_pairs), "brier_holdout_raw": brier_raw,
             "brier_holdout_cal": brier_cal, "calibration": cal_full, "regions": regions_full,
@@ -1695,6 +1763,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             "b_span_days": b_span_days,
             "stack_keep": list(stack_keep) if stack_keep else None,
             "bg_bandwidth_km": bw_km, "mstar2": mstar2 if mstar2 > 0 else None,
+            "ig_shuffle_p": ig_shuffle_p, "shuffle_n": shuffle_n if shuffle_n > 0 else None,
             "mu_final": pr.get("mu"), "mu_at_floor": pr.get("mu_at_floor")}
 
 
@@ -1868,6 +1937,10 @@ def main():
     ap.add_argument("--mu-span", type=float, default=None, metavar="DAYS",
                     help="restrict the background rate-balance span to the last N days "
                          "(ablation probe for the N-test hotness: 1095 = 3-yr)")
+    ap.add_argument("--shuffle-null", type=int, default=0, metavar="N",
+                    help="spatially-shuffled null: permute epicenters N times, re-score"
+                         " the IG — if the real IG survives above the shuffled"
+                         " distribution, the spatial allocation is real")
     ap.add_argument("--bg-bandwidth", type=float, default=None, metavar="KM",
                     help="background KDE bandwidth (default 75; the bw-sweep found "
                          "IG rises monotonically to 150 — extend before adopting)")
@@ -1954,7 +2027,8 @@ def main():
                       stack_keep=(tuple(n.strip() for n in args.stack_keep.split(",")
                                         if n.strip() in STACK_FEAT_NAMES) or None),
                       mstar2=args.mstar2, b_span_days=args.b_span,
-                      bw_km=args.bg_bandwidth or BG_BANDWIDTH_KM)
+                      bw_km=args.bg_bandwidth or BG_BANDWIDTH_KM,
+                      shuffle_n=args.shuffle_null)
         print(f"\n== backtest ({bt['origins']} origins, {bt['n_target']} target events"
               + (f", mu-span {args.mu_span:g}d" if args.mu_span else "")
               + (f", step {args.step_days:g}d" if args.step_days != 30.0 else "")
@@ -1967,7 +2041,11 @@ def main():
             if bt.get("ig_t_stat") is not None:
                 print(f"    paired T-test (CSEP-style) t={bt['ig_t_stat']:+.2f}  p={bt['ig_p_value']:.4g}")
             if bt.get("ig_holdout") is not None:
-                print(f"  information gain (held-out second half)              : {bt['ig_holdout']:+.4f} nats")
+                print(f"  information gain (SELECTION slice, middle third)     : {bt['ig_holdout']:+.4f} nats"
+                      "  <- selection statistic, NOT the reported number")
+            if bt.get("ig_final_test") is not None:
+                print(f"  information gain (FINAL TEST, untouched third)       : {bt['ig_final_test']:+.4f} nats"
+                      "  <- THE reported number")
             print("    (> 0 means the ETAS clustering term adds real skill)")
         if bt.get("etas_weight") is not None:
             print(f"  ETAS stacking weight s           : {bt['etas_weight']:.2f}"
@@ -2005,6 +2083,9 @@ def main():
         if bt.get("m_test_mean") is not None:
             print(f"  M-test  mean resid / under-frac  : {bt['m_test_mean']:+.3f}"
                   f" / {bt['m_test_under_frac'] * 100:.1f}%")
+        if bt.get("ig_shuffle_p") is not None:
+            print(f"  spatial shuffle null            : p={bt['ig_shuffle_p']:.3f}"
+                  f"  ({bt['shuffle_n']} permuted catalogs — the real IG's percentile)")
         if bt.get("mu_final") is not None:
             print(f"  final background mu              : {bt['mu_final']:.4f}/day"
                   + ("  (AT FLOOR — span cannot balance)" if bt.get("mu_at_floor") else ""))
@@ -2039,6 +2120,9 @@ def main():
             {"fitted_at": now_iso(), "mstar": args.mstar, "horizon_days": args.horizon,
              "grid_deg": args.grid, "origins": bt["origins"], "n_target": bt["n_target"],
              "ig_per_quake": bt["ig_per_quake"], "ig_holdout": bt.get("ig_holdout"),
+             "ig_final_test": bt.get("ig_final_test"),
+             "n_z_final": bt.get("n_z_final"), "n_fail_final_frac": bt.get("n_fail_final_frac"),
+             "ig_shuffle_p": bt.get("ig_shuffle_p"), "shuffle_n": bt.get("shuffle_n"),
              "ig_t_stat": bt.get("ig_t_stat"), "ig_p_value": bt.get("ig_p_value"),
              "ig_ci": bt.get("ig_ci"),
              "etas_weight": bt.get("etas_weight"), "recent_weight": bt.get("recent_weight"),
@@ -2066,8 +2150,10 @@ def main():
         print(f"  skill summary -> {SKILL_FILE.name}\n")
 
     if args.bw_sweep:
-        print("  background bandwidth sweep (the S-test is the discriminator:"
-              " the bandwidth only reshapes spatial allocation):")
+        print("  background bandwidth sweep (IG = the gap to the bw-MATCHED"
+              " climatology null — if the gap shrinks as bw grows, the skill is"
+              " base-rate convergence; a real correlation-length plateau lands"
+              " at the tectonic scale, not the domain boundary):")
         for bw in (50.0, 75.0, 100.0, 150.0):
             bt_bw = backtest(events, mc, b, args.grid, args.mstar, args.horizon, bw_km=bw)
             ig_bw = bt_bw["ig_per_quake"]

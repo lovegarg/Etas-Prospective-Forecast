@@ -156,12 +156,27 @@ below was fixed before any sweep numbers were seen — do not retro-fit it.
    exactly ONCE, at the end, on the single chosen configuration, and that
    number is what skill.json records. In-flight runs' holdout numbers are
    selection diagnostics; never let the chosen-on metric become the
-   reported-as metric.
+   reported-as metric. **Enforced in code (three-way split):** the weight
+   grid-search fits on the first third, hyperparameter selection (the bw
+   sweep) reads the MIDDLE third (`ig_holdout` — a selection statistic, not
+   the reported number), and `ig_final_test` (the untouched final third) is
+   THE reported number.
 7. **Regional calibration bins are empirical-Bayes pooled** (weight n/(n+20)
    toward the global map): sparse regions' alert-driving high-prob bins were
    1-of-2 / 1-of-3 samples that transformed LIVE probabilities — a bug, not a
    tuning knob. MODEL.md's "don't read bins with n<20" is now enforced in
    code, not just in prose.
+8. **The bw-sweep is suspicious until the shuffled null passes.** A smoothing
+   parameter whose IG rises monotonically to the edge of the tested range is
+   the classic base-rate-convergence signature: a flatter field stops getting
+   punished for confidently-wrong zeros. The IG is climatology-relative (the
+   gap to the bw-MATCHED null), so a RISING gap is reassuring — but the
+   deciding evidence is the spatially-shuffled null (--shuffle-null): permute
+   epicenters, re-score; the real IG must survive above the shuffled
+   distribution. And the plateau's physical meaning: a real correlation
+   length lands at the tectonic scale (fault-segment / aftershock-zone), not
+   the study-domain boundary — if IG still climbs at 300 km, that is the
+   tell, not a reason to go wider.
 6. **Era audit finding (era_audit.py, 2026-10-02):** the M>=5.5 rate IS
    stationary across eras (rolling-year rate 449/yr at 3-10yr, 483-486/yr at
    20-40yr — the ~8% excess is the 2011-2015 Tohoku sequence), so a mu-span
