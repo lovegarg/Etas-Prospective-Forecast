@@ -2176,6 +2176,7 @@ def main():
              "etas_weight": bt.get("etas_weight"), "recent_weight": bt.get("recent_weight"),
              "mu_span_days": args.mu_span,
              "stack_weights": bt.get("stack_weights"),
+             "stack_keep": bt.get("stack_keep"),
              "brier_stack_holdout": bt.get("brier_stack_holdout"),
              "brier_poiss_holdout": bt.get("brier_poiss_holdout"),
              "s_test_mean": bt.get("s_test_mean"), "s_test_pos_frac": bt.get("s_test_pos_frac"),
