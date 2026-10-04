@@ -22,28 +22,32 @@ K, α, p by grid search over walk-forward origins (Brier-minimizing)
 Mc by MAXC (mode of the frequency–magnitude histogram)
 ```
 
-## Verified results (ingest DB: Japan M5+ 2010–2024 + live polls)
+## Verified results (global-extent catalog: Mw>=5.5, 1964-2026, bbox -90..90/-180..180)
 
 ```
-catalog: 1312 events >= Mc=5.10 (MAXC), 328 mainshocks, b=1.044
-target: P(M>=6.0 within 30d), grid=2.0 deg, window=90d
+catalog: 28858 events >= 5.5 (Mw-homogenized), 4112 1-deg cells (9% fill)
+target: P(M>=5.8 within 7d), grid=1.0 deg (0.5-deg refined near boundaries)
 
-grid search best: K=0.005, alpha=0.5, p=1.0 (Brier 0.006387)
+ensemble: smoothed background (mu from rate balance, window-invariant)
+          + ETAS trigger (s=0.25, grid-searched) + 4-feature ML stack
+          + isotonic calibration (regional maps EB-pooled, n/(n+20))
 
-backtest (52 walk-forward origins, 90d step):
-  Brier model      : 0.006387
-  Brier background : 0.006382  (no clustering term)
-  skill            : -0.1%
+backtest (752 origins, 30d step, three-way split):
+  information gain (FINAL TEST, untouched third) : +0.0068 nats/quake
+  spatial shuffle null (20 permuted catalogs)    : p=0.000  <- spatial skill is real
+  N-test raw: z=-0.970, fail 14.2%
+  N-test overdispersion-corrected (phi=2.20): z=-0.654, fail 0.7%
+  M-test: mean resid -0.101, under-frac 3.2%
+  over-prediction ratio: r5.8=1.59, r6.5=1.85 (b-drift signature present)
 
-reliability (forecast bins -> observed frequency):
-  0.00-0.02   n=2189  observed=0.005   <- calibrated
-  0.02-0.05   n= 129  observed=0.031   <- calibrated
-  0.05-0.10   n=   9  observed=0.000
+bandwidth sweep (the absolute-LL peak is the real optimum):
+  bw=75km:  IG +0.0061 (final-test +0.0068)  LL -13847
+  bw=150km: IG +0.0116 (final-test +0.0122, shuffle p=0.0)  LL -13812 <- PEAK
+  bw=200km: IG +0.0085  LL -13844   (the IG rise past 150 is the
+  bw=300km: IG +0.0116  LL -13877    NULL degrading, not model skill)
 
-current top-risk cells (P(M>=6.0, 30d)):
-  (39.0, 143.0)  1.90%   <- offshore Tohoku
-  (37.0, 141.0)  1.57%
-  (41.0, 143.0)  1.51%
+memory: 752-origin run ~1.5GB (sparsified frames); 1500-origin run fits
+        with the 4GB swapfile on the 11GB box
 ```
 
 ## What works, what doesn't
