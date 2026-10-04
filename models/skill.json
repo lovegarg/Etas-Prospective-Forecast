@@ -1,5 +1,5 @@
 {
-  "fitted_at": "2026-10-04T13:27:39.520280+00:00",
+  "fitted_at": "2026-10-04T18:50:20.958677+00:00",
   "mstar": 5.8,
   "horizon_days": 7.0,
   "grid_deg": 1.0,
@@ -10,8 +10,8 @@
   "ig_final_test": 0.01220907126650719,
   "n_z_final": -0.6766215180641253,
   "n_fail_final_frac": 0.00796812749003984,
-  "ig_shuffle_p": null,
-  "shuffle_n": null,
+  "ig_shuffle_p": 0.0,
+  "shuffle_n": 100,
   "n_breakdown": null,
   "ig_t_stat": 1.6181393314579184,
   "ig_p_value": 0.10563257388919664,
@@ -22,6 +22,7 @@
   "etas_weight": 0.25,
   "recent_weight": 0.0,
   "mu_span_days": null,
+  "bg_bandwidth_km": 150.0,
   "stack_weights": [
     -3.391462628606087,
     0.6519041224237739,
