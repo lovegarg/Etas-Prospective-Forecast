@@ -2191,6 +2191,7 @@ def main():
              "ig_ci": bt.get("ig_ci"),
              "etas_weight": bt.get("etas_weight"), "recent_weight": bt.get("recent_weight"),
              "mu_span_days": args.mu_span,
+             "bg_bandwidth_km": bt.get("bg_bandwidth_km"),
              "stack_weights": bt.get("stack_weights"),
              "stack_keep": bt.get("stack_keep"),
              "brier_stack_holdout": bt.get("brier_stack_holdout"),
