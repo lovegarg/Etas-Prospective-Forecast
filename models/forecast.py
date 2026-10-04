@@ -1313,7 +1313,7 @@ def apply_logit_stack(w, feats):
 
 def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_days=30.0,
              refit_days=90.0, bw_km=BG_BANDWIDTH_KM, mu_span_days=None, stack_keep=None,
-             mstar2=0.0, b_span_days=None, shuffle_n=0):
+             mstar2=0.0, b_span_days=None, shuffle_n=0, fine_grid=False, nbreakdown=False):
     """Walk-forward: at each origin, fit/refit background + triggering on the
     past, forecast the next horizon, score by Poisson LL (model vs smoothed
     background) and accumulate a reliability table.
@@ -1455,7 +1455,10 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         return (ll_m - ll_bg) / n_t if n_t else -1e18
 
     w_grid = (0.0, 0.15, 0.25, 0.4, 0.6)
-    s_grid = (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5)
+    # --fine-grid: the s=0.25 optimum sat at the second coarse grid point —
+    # the finer grid resolves the region below it (the ensemble may want less)
+    s_grid = ((0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.45, 0.5, 0.75, 1.0, 1.25, 1.5)
+              if fine_grid else (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5))
     s_best, w_best = 1.0, RECENT_BG_WEIGHT
     if params is None and half >= 10:
         # published weights: fitted on ALL origins (the live forecast uses them)
@@ -1474,6 +1477,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     exp_m_cache, exp_bg_cache = [], []           # the shuffle null re-scores these, no p_ge recompute
     rel = {lb: [0, 0] for lb in REL_BINS[:-1]}
     zs, zs2, s_deltas, m_resids = [], [], [], []
+    nb_z = {}                                    # region -> per-origin z list (the nbreakdown)
     per_origin = []                              # (ll_model, ll_bg, n_observed, n_fc) per origin
     n_target2 = 0
     n_fc2_total = 0.0
@@ -1499,11 +1503,21 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         ll_bg_f = poisson_loglik(exp_bg, observed)
         ll_model += ll_m
         ll_bg += ll_bg_f
-        exp_m_cache.append(dict(exp_m))
-        exp_bg_cache.append(dict(exp_bg))
+        if shuffle_n > 0:                            # the caches only exist for the shuffle null
+            exp_m_cache.append(dict(exp_m))
+            exp_bg_cache.append(dict(exp_bg))
         n_target += sum(observed.values())
         n_target2 += sum(observed2.values())
         per_origin.append((ll_m, ll_bg_f, sum(observed.values()), sum(exp_m.values())))
+        if nbreakdown:
+            acc = {}
+            for c, mu in exp_m.items():
+                rn = region_of(c[0], c[1]) or "other"
+                a = acc.setdefault(rn, [0.0, 0.0])
+                a[0] += observed.get(c, 0)
+                a[1] += mu
+            for rn, (n_r, f_r) in acc.items():
+                nb_z.setdefault(rn, []).append((n_r - f_r) / math.sqrt(max(f_r, 1e-9)))
         # N-test (Poisson z-score on total counts): detects count
         # over/under-prediction that information gain can miss.
         n_fc = sum(exp_m.values())
@@ -1565,6 +1579,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     # n_fail_frac is the primary miscalibration readout: mean-z can sit near 0
     # while the tails still fail (0.142 today vs ~0.05 nominal).
     n_z_hold_od = n_fail_hold_od = None
+    phi_train = None
     if params is None and t1 >= 10 and per_origin:
         zs_h = [(n - f) / math.sqrt(max(f, 1e-9)) for _, _, n, f in per_origin[t1:t2]]
         n_z_hold = sum(zs_h) / len(zs_h)
@@ -1660,6 +1675,20 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         igs_shuf.sort()
         ig_shuffle_p = (sum(1 for v in igs_shuf if v >= ig) / len(igs_shuf)
                         if igs_shuf else None)
+
+    # per-stratum N-test breakdown: which REGION drives the residual one-signed
+    # bias (the corrected mean z -0.654)? The per-region z's locate the bias —
+    # measure first, then target the fix (per-region alpha / K_r / depth).
+    n_breakdown = None
+    if nbreakdown and nb_z:
+        n_breakdown = {}
+        for rn, zs_r in sorted(nb_z.items()):
+            n_r = len(zs_r)
+            n_breakdown[rn] = {
+                "origins": n_r,
+                "z_mean": sum(zs_r) / n_r,
+                "fail_frac": sum(1 for z in zs_r if abs(z) > 2) / n_r,
+                "z_mean_corr": (sum(zs_r) / n_r / math.sqrt(phi_train)) if phi_train else None}
 
     # ML stacking layer: features per cell from the rate components, logistic
     # trained on the first half of origins, Brier-evaluated on the held-out
@@ -1764,6 +1793,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             "stack_keep": list(stack_keep) if stack_keep else None,
             "bg_bandwidth_km": bw_km, "mstar2": mstar2 if mstar2 > 0 else None,
             "ig_shuffle_p": ig_shuffle_p, "shuffle_n": shuffle_n if shuffle_n > 0 else None,
+            "n_breakdown": n_breakdown,
             "mu_final": pr.get("mu"), "mu_at_floor": pr.get("mu_at_floor")}
 
 
@@ -1941,6 +1971,12 @@ def main():
                     help="spatially-shuffled null: permute epicenters N times, re-score"
                          " the IG — if the real IG survives above the shuffled"
                          " distribution, the spatial allocation is real")
+    ap.add_argument("--fine-grid", action="store_true",
+                    help="finer ensemble s-grid (0.05 steps to 0.45) — the s=0.25"
+                         " optimum sat at the second coarse grid point")
+    ap.add_argument("--nbreakdown", action="store_true",
+                    help="per-stratum N-test z's by region — locates the residual"
+                         " one-signed bias before any targeted fix")
     ap.add_argument("--bg-bandwidth", type=float, default=None, metavar="KM",
                     help="background KDE bandwidth (default 75; the bw-sweep found "
                          "IG rises monotonically to 150 — extend before adopting)")
@@ -2028,7 +2064,8 @@ def main():
                                         if n.strip() in STACK_FEAT_NAMES) or None),
                       mstar2=args.mstar2, b_span_days=args.b_span,
                       bw_km=args.bg_bandwidth or BG_BANDWIDTH_KM,
-                      shuffle_n=args.shuffle_null)
+                      shuffle_n=args.shuffle_null, fine_grid=args.fine_grid,
+                      nbreakdown=args.nbreakdown)
         print(f"\n== backtest ({bt['origins']} origins, {bt['n_target']} target events"
               + (f", mu-span {args.mu_span:g}d" if args.mu_span else "")
               + (f", step {args.step_days:g}d" if args.step_days != 30.0 else "")
@@ -2088,6 +2125,13 @@ def main():
         if bt.get("ig_shuffle_p") is not None:
             print(f"  spatial shuffle null            : p={bt['ig_shuffle_p']:.3f}"
                   f"  ({bt['shuffle_n']} permuted catalogs — the real IG's percentile)")
+        if bt.get("n_breakdown"):
+            print("  per-stratum N-test (the residual bias's location):")
+            for rn, st in bt["n_breakdown"].items():
+                zc = st.get("z_mean_corr")
+                print(f"    {rn:18s} n={st['origins']:4d}  z={st['z_mean']:+.2f}"
+                      + (f" (corr {zc:+.2f})" if zc is not None else "")
+                      + f"  fail={st['fail_frac'] * 100:.1f}%")
         if bt.get("mu_final") is not None:
             print(f"  final background mu              : {bt['mu_final']:.4f}/day"
                   + ("  (AT FLOOR — span cannot balance)" if bt.get("mu_at_floor") else ""))
@@ -2125,6 +2169,7 @@ def main():
              "ig_final_test": bt.get("ig_final_test"),
              "n_z_final": bt.get("n_z_final"), "n_fail_final_frac": bt.get("n_fail_final_frac"),
              "ig_shuffle_p": bt.get("ig_shuffle_p"), "shuffle_n": bt.get("shuffle_n"),
+             "n_breakdown": bt.get("n_breakdown"),
              "ig_t_stat": bt.get("ig_t_stat"), "ig_p_value": bt.get("ig_p_value"),
              "ig_ci": bt.get("ig_ci"),
              "etas_weight": bt.get("etas_weight"), "recent_weight": bt.get("recent_weight"),
