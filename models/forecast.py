@@ -1314,7 +1314,8 @@ def apply_logit_stack(w, feats):
 
 def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_days=30.0,
              refit_days=90.0, bw_km=BG_BANDWIDTH_KM, mu_span_days=None, stack_keep=None,
-             mstar2=0.0, b_span_days=None, shuffle_n=0, fine_grid=False, nbreakdown=False):
+             mstar2=0.0, b_span_days=None, shuffle_n=0, fine_grid=False, nbreakdown=False,
+             s_fix=None):
     """Walk-forward: at each origin, fit/refit background + triggering on the
     past, forecast the next horizon, score by Poisson LL (model vs smoothed
     background) and accumulate a reliability table.
@@ -1476,7 +1477,15 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     s_grid = ((0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.45, 0.5, 0.75, 1.0, 1.25, 1.5)
               if fine_grid else (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5))
     s_best, w_best = 1.0, RECENT_BG_WEIGHT
-    if params is None and half >= 10:
+    if s_fix is not None:
+        # --s: fixed ETAS weight (skip the grid search; 0 = background-only
+        # diagnostic). The recent-weight grid still runs honestly at the
+        # fixed s, so the attribution isolates the trigger term alone.
+        if half >= 10:
+            s_best, w_best = s_fix, max(w_grid, key=lambda w: ig_proxy(s_fix, w, frames))
+        else:
+            s_best, w_best = s_fix, RECENT_BG_WEIGHT
+    elif params is None and half >= 10:
         # published weights: fitted on ALL origins (the live forecast uses them)
         s_best, w_best = max(((s, w) for s in s_grid for w in w_grid),
                              key=lambda sw: ig_proxy(sw[0], sw[1], frames))
@@ -1993,6 +2002,9 @@ def main():
     ap.add_argument("--nbreakdown", action="store_true",
                     help="per-stratum N-test z's by region — locates the residual"
                          " one-signed bias before any targeted fix")
+    ap.add_argument("--s-fix", type=float, default=None, metavar="S",
+                    help="fix the ETAS cluster weight, skipping the grid search "
+                         "(e.g. 0 = background-only diagnostic for the over-prediction fork)")
     ap.add_argument("--bg-bandwidth", type=float, default=None, metavar="KM",
                     help="background KDE bandwidth (default 75; the bw-sweep found "
                          "IG rises monotonically to 150 — extend before adopting)")
@@ -2081,7 +2093,7 @@ def main():
                       mstar2=args.mstar2, b_span_days=args.b_span,
                       bw_km=args.bg_bandwidth or BG_BANDWIDTH_KM,
                       shuffle_n=args.shuffle_null, fine_grid=args.fine_grid,
-                      nbreakdown=args.nbreakdown)
+                      nbreakdown=args.nbreakdown, s_fix=args.s_fix)
         print(f"\n== backtest ({bt['origins']} origins, {bt['n_target']} target events"
               + (f", mu-span {args.mu_span:g}d" if args.mu_span else "")
               + (f", step {args.step_days:g}d" if args.step_days != 30.0 else "")
