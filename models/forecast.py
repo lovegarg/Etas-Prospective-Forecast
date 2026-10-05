@@ -138,6 +138,16 @@ def now_iso():
     return datetime.now(tz=timezone.utc).isoformat()
 
 
+def _sanitize(x):
+    if isinstance(x, float) and not math.isfinite(x):
+        return None
+    if isinstance(x, dict):
+        return {k: _sanitize(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_sanitize(v) for v in x]
+    return x
+
+
 def atomic_write_text(path, text):
     """Write via a temp file + os.replace so a concurrent reader (the API
     reads forecast.json/calibration.json per request, mid-run) never sees a
@@ -2005,6 +2015,9 @@ def main():
     ap.add_argument("--s-fix", type=float, default=None, metavar="S",
                     help="fix the ETAS cluster weight, skipping the grid search "
                          "(e.g. 0 = background-only diagnostic for the over-prediction fork)")
+    ap.add_argument("--out", default=None, metavar="DIR",
+                    help="scratch output dir for calibration/skill artifacts — diagnostics "
+                         "write here so live artifacts are never touched by construction")
     ap.add_argument("--bg-bandwidth", type=float, default=None, metavar="KM",
                     help="background KDE bandwidth (default 75; the bw-sweep found "
                          "IG rises monotonically to 150 — extend before adopting)")
@@ -2173,7 +2186,8 @@ def main():
         print()
 
         if bt.get("calibration"):
-            atomic_write_text(CAL_FILE, json.dumps(
+            cal_out = Path(args.out) / CAL_FILE.name if args.out else CAL_FILE
+            atomic_write_text(cal_out, json.dumps(
                 {"fitted_at": now_iso(), "mstar": args.mstar, "horizon_days": args.horizon,
                  "n_pairs": bt["n_target"],
                  "etas_weight": bt.get("etas_weight", 1.0),
@@ -2187,11 +2201,12 @@ def main():
                              for r, m in (bt.get("regions") or {}).items()}},
                 indent=2))
             n_regions = len(bt.get("regions") or {})
-            print(f"  calibration map -> {CAL_FILE.name} ({len(bt['calibration'])} anchors"
+            print(f"  calibration map -> {cal_out.name} ({len(bt['calibration'])} anchors"
                   f" + {n_regions} regional, fit on all pairs)\n")
         # skill.json: the walk-forward numbers the dashboard shows so users can
         # judge how much to trust a forecast (regenerated with the calibration map).
-        atomic_write_text(SKILL_FILE, json.dumps(
+        skill_out = Path(args.out) / SKILL_FILE.name if args.out else SKILL_FILE
+        atomic_write_text(skill_out, json.dumps(_sanitize(
             {"fitted_at": now_iso(), "mstar": args.mstar, "horizon_days": args.horizon,
              "grid_deg": args.grid, "origins": bt["origins"], "n_target": bt["n_target"],
              "ig_per_quake": bt["ig_per_quake"], "ig_holdout": bt.get("ig_holdout"),
@@ -2224,8 +2239,8 @@ def main():
              "n_z2_mean": bt.get("n_z2_mean"), "n_fail2_frac": bt.get("n_fail2_frac"),
              "n_fc_mean": bt.get("n_fc_mean"), "n_fc2_mean": bt.get("n_fc2_mean"),
              "n_target2": bt.get("n_target2"), "b_span_days": args.b_span,
-             "mu_final": bt.get("mu_final"), "mu_at_floor": bt.get("mu_at_floor")}, indent=2))
-        print(f"  skill summary -> {SKILL_FILE.name}\n")
+             "mu_final": bt.get("mu_final"), "mu_at_floor": bt.get("mu_at_floor")}, indent=2)))
+        print(f"  skill summary -> {skill_out.name}\n")
 
     if args.bw_sweep:
         print("  background bandwidth sweep (IG = the gap to the bw-MATCHED"
