@@ -2293,7 +2293,7 @@ def main():
              "n_z2_mean": bt.get("n_z2_mean"), "n_fail2_frac": bt.get("n_fail2_frac"),
              "n_fc_mean": bt.get("n_fc_mean"), "n_fc2_mean": bt.get("n_fc2_mean"),
              "n_target2": bt.get("n_target2"), "b_span_days": args.b_span,
-             "mu_final": bt.get("mu_final"), "mu_at_floor": bt.get("mu_at_floor")}, indent=2)))
+             "mu_final": bt.get("mu_final"), "mu_at_floor": bt.get("mu_at_floor")}), indent=2))
         print(f"  skill summary -> {skill_out.name}\n")
 
     if args.bw_sweep:
