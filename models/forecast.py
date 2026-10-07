@@ -47,7 +47,7 @@ MODERN_ERA_DAY = (MODERN_ERA_YEAR - 1970.0) * 365.25 - EPOCH_OFFSET_DAYS
 
 BBOX = (-90.0, 90.0, -180.0, 180.0)           # full world — the poles are aseismic
                                               # (no events -> no cells -> no memory cost)
-BG_WINDOW_DAYS = 100.0 * 365.25              # background climatology: full catalog (M>=5.5 backfilled to 1964)
+BG_WINDOW_DAYS = 100.0 * 365.25              # background climatology: full catalog (M>=5.5 backfilled to 1964, M>=4.5 modern backfill from 2010)
 TRIG_WINDOW_DAYS = 500.0                      # aftershock triggering lookback (cost bound)
 MLE_FIT_DAYS = 3.0 * 365.25                   # fit temporal ETAS on the recent window (cost bound; params ~stationary)
 BG_BANDWIDTH_KM = 75.0                        # background KDE bandwidth
@@ -58,8 +58,14 @@ MOMENT_TYPES = ("mww", "mwc", "mwb", "mwr", "mwb_mwr")
 # Scordilis (2006) global moment-magnitude conversions: mb and Ms saturate and
 # would bias ETAS productivity (exp(alpha*(m-mc))) and the rate integrals if fed
 # raw. Homogenize every event to an Mw-equivalent so one scale drives triggering.
-MW_POLICY = 5.5                                # forecast target ~Mc (homogenized ~5.6);
-#                                                matches the committed v5 calibration map
+MW_POLICY = 4.5                                # forecast target: BELOW the rate stratum
+#                                                (5.5) — the GR ratio p_ge extrapolates the
+#                                                >=5.5 rate down to M>=4.5 (the M4.5/7d band
+#                                                is where clustering skill is measurable and
+#                                                the event counts support calibration);
+#                                                sub-5.5 events (M>=4.5 ComCat backfill from
+#                                                2010) enter via the spatial climatology,
+#                                                candidate cells, and observed counts
 MAG_BIN = 0.1                                  # catalog magnitude bin width (Utsu dm/2 correction in fit_b)
 BACKFILL_MC = 5.5                              # stratum complete since 1964 (backfill floor):
 #                                                rate inference must not open below it — the
@@ -278,17 +284,21 @@ def fit_b(mags, mag_types=None, min_n=30):
 
 
 def p_ge(mstar, mc, b, corner=None):
-    """Tapered Gutenberg-Richter (Kagan) fraction of events at/above mstar given
-    completeness mc: straight GR 10^(-b*(m-mc)) up to the corner magnitude, then
-    exponential decay in MOMENT space past it (M ∝ 10^(1.5 m)). `corner` is the
-    per-regime corner magnitude (region_corner); None falls back to the global
-    corner. Capped at 1: targeting below Mc is undefined, so callers clamp
-    mstar >= mc."""
+    """Tapered Gutenberg-Richter RATIO of events at/above mstar relative to the
+    rate stratum at completeness mc: straight GR 10^(-b*(m-mc)) up to the
+    corner magnitude, then exponential decay in MOMENT space past it (M ∝
+    10^(1.5 m)). `corner` is the per-regime corner magnitude (region_corner);
+    None falls back to the global corner. For mstar BELOW the rate stratum
+    (the two-stratum design: rates inferred on the >=mc backfill, target
+    below it) the ratio extrapolates UP — 10^(+b*(mc-mstar)) — with no corner
+    taper (the taper acts above mc). Straight-GR extrapolation one unit below
+    completeness is the standard hazard practice; the walk-forward N/M-tests
+    at the target judge the level. Returns 0 when b is unknown."""
     if not b:
         return 0.0
     dm = mstar - mc
     if dm <= 0.0:
-        return 1.0
+        return 10 ** (-b * dm)
     p = 10 ** (-b * dm)
     if corner is None:
         corner = CORNER_MC_GLOBAL
@@ -662,12 +672,18 @@ def _nelder_mead(f, x0, steps, maxiter=300, tol=1e-5):
 
 def fit_etas_mle(events, mc, t0=None, t1=None):
     """Fit temporal ETAS (mu, K, alpha, c, p) by MLE. Optimises in log-space
-    for the positive params so the simplex stays feasible."""
+    for the positive params so the simplex stays feasible. Fits on the RATE
+    STRATUM (events >= mc = the complete backfill) only — the caller may load
+    the wider target stratum (sub-5.5 backfill), but K/alpha must be fit on
+    the stratum the rate refers to; sub-mc triggers would add unmodelled
+    triggering."""
     t1 = events[-1][1] if t1 is None else t1
     # fit on the recent window only — ETAS params are ~stationary and this
     # bounds the O(N*k) likelihood cost for the box's 15-min timer. Fall back
-    # to the full catalog if the recent window is too sparse to fit.
-    fit_ev = [e for e in events if e[1] >= t1 - MLE_FIT_DAYS]
+    # to the full rate stratum if the recent window is too sparse to fit.
+    fit_ev = [e for e in events if e[1] >= t1 - MLE_FIT_DAYS and e[4] >= mc]
+    if len(fit_ev) < 200:
+        fit_ev = [e for e in events if e[4] >= mc]
     if len(fit_ev) < 200:
         fit_ev = events
     times = [d for _, d, *_ in fit_ev]
@@ -710,7 +726,9 @@ def fit_region_k(train, mc, params, window_days=MLE_FIT_DAYS, min_pairs=200,
     K = params["K"]
     alpha, c, p, mu = params["alpha"], params["c"], params["p"], params["mu"]
     t1 = train[-1][1]
-    fit_ev = [e for e in train if e[1] >= t1 - window_days]
+    # rate stratum only (>= mc): consistent with the MLE — K_r scales the same
+    # stratum the global K was fit on
+    fit_ev = [e for e in train if e[1] >= t1 - window_days and e[4] >= mc]
     if len(fit_ev) < 200:
         return {}
     n = len(fit_ev)
@@ -805,6 +823,12 @@ def background_rate_full(train, mc, params, mu_span_days=None):
     mixes the backfill stratum (complete only to Mc=5.5) with the modern
     network, and the resulting mu can over-predict counts."""
     if len(train) < 2:
+        return params["mu"]
+    # rate stratum only (>= mc): the balance (observed rate minus trigger rate)
+    # must run on the stratum K/alpha were fit on — the wider target stratum
+    # (sub-5.5 backfill) exists only post-2010 and would bias the span's rate
+    train = [e for e in train if e[4] >= mc]
+    if not train:
         return params["mu"]
     t0, t1 = train[0][1], train[-1][1]
     obs = train
@@ -951,6 +975,9 @@ def cluster_rate(events, cells, t_now, params, mc,
         dep = ev[6] if len(ev) > 6 else None
         if not (t_now - window_days <= day < t_now):
             continue
+        if mag < mc:
+            continue      # rate stratum: K/alpha were fit on >=mc triggers only —
+                          # sub-mc events would add triggering the MLE never modelled
         kr = (k_region.get(region_of(lat, lon)) if k_region else None) or K
         g = kr * math.exp(alpha * (mag - mc)) * (t_now - day + c) ** (-p)
         if dep is not None and dep >= DEEP_DEPTH_KM:
@@ -1006,12 +1033,16 @@ def cluster_rate(events, cells, t_now, params, mc,
 def expected_counts(lam_bg, lam_cl, b, mstar, mc, horizon_days,
                     b_region=None, mc_region=None, mc_global=None):
     """Poisson mean number of M>=mstar events per cell over the horizon.
-    Uses per-region (b, Mc) when available, falling back to global."""
+    lam is the rate of >=mc_global (rate-stratum) events — the GR ratio's
+    mc_ref must be THAT stratum (mcg), not the regional MAXC (which sits at
+    the modern target stratum after the sub-5.5 backfill): p_ge(mstar, mcg)
+    converts the >=5.5 rate to the target. Per-region b applies where
+    available; the corner is regional."""
     mcg = mc_global if mc_global is not None else mc
     out = {}
     for c in set(lam_bg) | set(lam_cl):
         rb, rmc, rc = cell_b_mc(c, b, b_region or {}, mc_region or {}, mcg)
-        frac = p_ge(mstar, rmc, rb, rc)
+        frac = p_ge(mstar, mcg, rb, rc)
         out[c] = (lam_bg.get(c, 0.0) + lam_cl.get(c, 0.0)) * frac * horizon_days
     return out
 
@@ -1325,10 +1356,19 @@ def apply_logit_stack(w, feats):
 def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_days=30.0,
              refit_days=90.0, bw_km=BG_BANDWIDTH_KM, mu_span_days=None, stack_keep=None,
              mstar2=0.0, b_span_days=None, shuffle_n=0, fine_grid=False, nbreakdown=False,
-             s_fix=None):
+             s_fix=None, bt_start_days=None):
     """Walk-forward: at each origin, fit/refit background + triggering on the
     past, forecast the next horizon, score by Poisson LL (model vs smoothed
     background) and accumulate a reliability table.
+
+    mstar may sit BELOW mc (the two-stratum design): rates are inferred on the
+    >=mc backfill stratum, the target extrapolates below it via the GR ratio —
+    no clamp (the old max(mstar, mc) is gone).
+
+    bt_start_days: restrict origins to the modern era (days in event-day
+    coords) — origins before the sub-mc backfill score against INCOMPLETE
+    observations (M4.5-5.5 missing pre-2010), so a below-mc target's
+    walk-forward must start after backfill_start + MLE_FIT_DAYS.
 
     Speed: kernel geometry is cached per event (computed once for all origins)
     and the temporal ETAS is refit every `refit_days` of origin time, blended
@@ -1346,7 +1386,6 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
 
     Returns dict with information gain per earthquake, Brier scores (incl.
     holdout calibration), N-test, reliability, origins, total observed."""
-    mstar = max(mstar, mc)                       # can't forecast below completeness
     times = [d for _, d, *_ in events]
     start, end = times[0], times[-1]
     cells = candidate_cells(events, grid_deg)
@@ -1360,6 +1399,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     while t + horizon_days <= end:
         origins.append(t)
         t += step_days
+    if bt_start_days is not None:
+        origins = [t for t in origins if t >= bt_start_days]
 
     # pass 1: per-origin background components + triggering rate + observed
     frames = []            # (lam_clim, lam_rec, lam_cl, observed, b_region, mc_region)
@@ -1470,7 +1511,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2 in subset:
             for c in set(lam_rec) | set(lam_cl):
                 rb, rmc, rc = cell_b_mc(c, b, b_region, mc_region, mc)
-                frac = p_ge(mstar, rmc, rb, rc)
+                frac = p_ge(mstar, mc, rb, rc)
                 clim = lam_clim.get(c, 0.0)
                 mu_m = max(clim + w_rec * lam_rec.get(c, 0.0) + s * lam_cl.get(c, 0.0),
                            1e-12) * frac * horizon_days
@@ -1523,9 +1564,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         for c in set(lam_clim) | set(lam_rec) | set(lam_cl):
             rn = region_of(c[0], c[1])
             rb = (rn and b_region.get(rn)) or b
-            rmc = (rn and mc_region.get(rn)) or mc
-            frac = p_ge(mstar, rmc, rb, region_corner(rn))
-            frac2 = p_ge(mstar2, rmc, rb, region_corner(rn)) if mstar2 > 0 else 0.0
+            frac = p_ge(mstar, mc, rb, region_corner(rn))
+            frac2 = p_ge(mstar2, mc, rb, region_corner(rn)) if mstar2 > 0 else 0.0
             clim = lam_clim.get(c, 0.0)
             tot = clim + w_best * lam_rec.get(c, 0.0) + s_best * lam_cl.get(c, 0.0)
             if tot > 0:
@@ -1739,8 +1779,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
                 for c in set(lam_clim) | set(lam_rec) | set(lam_cl):
                     rn = region_of(c[0], c[1])
                     rb = (rn and b_region.get(rn)) or b
-                    rmc = (rn and mc_region.get(rn)) or mc
-                    frac = p_ge(mstar, rmc, rb, region_corner(rn))
+                    frac = p_ge(mstar, mc, rb, region_corner(rn))
                     tot = (lam_clim.get(c, 0.0) + w_best * lam_rec.get(c, 0.0)
                            + s_best * lam_cl.get(c, 0.0))
                     if tot > 0:
@@ -1874,14 +1913,16 @@ def aftershock_watch(events, mc, b, params, b_region=None,
 
 def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal=None,
                       etas_weight=None, recent_weight=None, mu_span_days=None,
-                      b_span_days=None):
+                      b_span_days=None, kern=None):
     """One MLE fit + one background/trigger build, forecasts at every horizon
     in `horizons` (they share the rate components — only the Poisson mean ×
     horizon differs). Returns (params, {horizon: [top cells]}) with calibrated
     probabilities, per-region (b, Mc), and the median max magnitude per cell.
     `etas_weight`/`recent_weight` are the backtest-fitted ensemble weights
-    (calibration.json); defaults fall back to the module constants."""
-    mstar = max(mstar, mc)                       # can't forecast below completeness
+    (calibration.json); defaults fall back to the module constants. mstar may
+    sit below mc (the two-stratum design — the GR ratio extrapolates). `kern`:
+    a prebuilt kernel cache (run_all builds it once for the dynamic + hazard
+    views) — None builds it here."""
     pr = params or fit_etas_mle(events, mc)
     if pr is None:
         raise SystemExit("ETAS MLE failed — need more events")
@@ -1906,7 +1947,7 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
     t_now = events[-1][1]
     b_region, mc_region = bspan_regions(events, t_now, b, mc, bs_span)
     CELL_PARAMS.clear()
-    kern = kernel_cache(events, cells, grid_deg)
+    kern = kern or kernel_cache(events, cells, grid_deg)
     plates = load_plates()
     bearings = fault_bearings(events, plates) if plates else None
     fault_dists = load_fault_dists()
@@ -2028,26 +2069,40 @@ def main():
                          "audit, do not sweep it for IG")
     ap.add_argument("--step-days", type=float, default=30.0, metavar="DAYS",
                     help="walk-forward origin spacing (smaller = more origins, slower)")
+    ap.add_argument("--bt-start-year", type=float, default=None, metavar="YEAR",
+                    help="restrict walk-forward origins to years >= YEAR (event-day "
+                         "coords) — a below-mc target must start after the sub-mc "
+                         "backfill + MLE fit window (pre-backfill origins score "
+                         "against incomplete observations)")
     args = ap.parse_args()
 
     conn = sqlite3.connect(args.db)
     mc = args.mc or homogenized_mc(conn)
-    events = load_events(conn, mc)
-    if len(events) < 50:
-        print("fewer than 50 events >= Mc — backfill more first", file=sys.stderr)
-        raise SystemExit(1)
     if args.mstar is None:
-        args.mstar = max(round(mc, 1), MW_POLICY)   # forecast above Mc so the GR term discriminates
+        args.mstar = MW_POLICY        # target BELOW the rate stratum (5.5): the GR
+                                      # ratio p_ge extrapolates the >=5.5 rate down;
+                                      # sub-5.5 events enter via the spatial layer
+    events = load_events(conn, min(mc, args.mstar))
+    if len(events) < 50:
+        print("fewer than 50 events >= the target stratum — backfill more first",
+              file=sys.stderr)
+        raise SystemExit(1)
     types = [ev[5] for ev in events]
-    b = fit_b([ev[4] for ev in events], types) or 1.0
+    # global b on the RATE STRATUM (>= mc) only: complete since 1964 — the wider
+    # target stratum exists only post-2010 and would mix eras
+    mags_mc = [(ev[4], ev[5]) for ev in events if ev[4] >= mc]
+    b = fit_b([m for m, _ in mags_mc], [t for _, t in mags_mc]) or 1.0
     if args.b_span:
-        # guard 1 (Mc co-moves): b and Mc are jointly estimated — the window
-        # carries its OWN MAXC Mc (no backfill floor), else a modern b is fit
-        # on a truncated catalog and the removed bias returns.
+        # guard 1 (b-fit threshold): the window carries its OWN MAXC — the b is
+        # fit at >= mc_span (its completeness), else a modern b is fit on a
+        # truncated catalog and the removed bias returns.
         # guard 2 (per-region): the regional b's are refit on the same window
         # inside backtest/serve (bspan_regions), not one global modern b.
         # guard 4 (no sweep): the window is the MODERN era (the completeness
         # audit: post-2010 = uncontaminated), capped at --b-span.
+        # two-stratum: only the global b is adopted — the rate stratum mc (5.5)
+        # is unchanged (rates refer to it) and the events stay at the target
+        # stratum (the GR ratio extrapolates from mc).
         cutoff = max(events[-1][1] - args.b_span * 86400.0, MODERN_ERA_DAY)
         cutoff_ms = (cutoff + EPOCH_OFFSET_DAYS) * 86400000.0
         wt = [(to_mw(m, mt), mt) for m, mt in conn.execute(
@@ -2058,12 +2113,7 @@ def main():
                        [mt for x, mt in wt if x >= mc_span]) or b
         print(f"  b-span window: {len(wt)} events since {MODERN_ERA_YEAR:.0f}, "
               f"Mc={mc_span:.2f} (own MAXC), b={b_span:.3f} (was {b:.3f} @ Mc={mc:.2f})")
-        mc, b = mc_span, b_span
-        events = load_events(conn, mc)
-        if len(events) < 50:
-            print("fewer than 50 events >= modern Mc", file=sys.stderr)
-            raise SystemExit(1)
-        types = [ev[5] for ev in events]
+        b = b_span
 
     print("== model setup ==\n")
     print(f"  catalog: {len(events)} events >= Mc={mc:.2f}, b={b:.3f}")
@@ -2099,6 +2149,9 @@ def main():
 
     if not args.no_backtest:
         print("  walk-forward backtest (kernel cache + refit every 90d)...")
+        bt_start_days = None
+        if args.bt_start_year is not None:
+            bt_start_days = (args.bt_start_year - 1970.0) * 365.25 - EPOCH_OFFSET_DAYS
         bt = backtest(events, mc, b, args.grid, args.mstar, args.horizon,
                       mu_span_days=args.mu_span, step_days=args.step_days,
                       stack_keep=(tuple(n.strip() for n in args.stack_keep.split(",")
@@ -2106,7 +2159,8 @@ def main():
                       mstar2=args.mstar2, b_span_days=args.b_span,
                       bw_km=args.bg_bandwidth or BG_BANDWIDTH_KM,
                       shuffle_n=args.shuffle_null, fine_grid=args.fine_grid,
-                      nbreakdown=args.nbreakdown, s_fix=args.s_fix)
+                      nbreakdown=args.nbreakdown, s_fix=args.s_fix,
+                      bt_start_days=bt_start_days)
         print(f"\n== backtest ({bt['origins']} origins, {bt['n_target']} target events"
               + (f", mu-span {args.mu_span:g}d" if args.mu_span else "")
               + (f", step {args.step_days:g}d" if args.step_days != 30.0 else "")
