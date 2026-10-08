@@ -80,6 +80,16 @@ N-test corrected (train-phi): z=+0.902, fail 3.0%  <- the acceptance ruler
 M5.5+ stratum N-test     : z=−0.60, phi=2.80, ratio 1.21  <- rate balance ✓
 ```
 
+**v6.1 — calibration top extension (validated 2026-10-08, live):** the
+step-isotonic map clamped every live forecast above the top anchor
+(x=0.194) to one value — all 10 radar cells tied at 11.264% and rank order
+among alert-driving cells was lost. `fit_calibration` now EXTENDS the map
+above the top anchor with a 2-param Platt curve fit to the top slice's own
+outcomes (`_fit_platt_logit`, ≥ 50 pairs, A > 0; honest clamp fallback
+otherwise). Gate re-passed (all 5 corrected-ruler gates + the new
+`extension_engaged` gate: 15 anchors, map reaches x=0.929 → y=0.489).
+Live top cells now resolve: 48.9 / 48.9 / 26.0 / 18.1 / 16.3 / 13.5%.
+
 **Caveat (quantified 2026-10-07 — the level error is an apples-to-oranges
 comparison, not a data-quality bug):** the model forecasts ~0.40× the
 observed M≥4.5 count, fully decomposed:

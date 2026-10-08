@@ -1138,8 +1138,43 @@ def ig_bootstrap_ci(per_origin, n_boot=1000, seed=42):
 
 
 # --------------------------------------------------------------------------- #
-# probability calibration: bin-wise isotonic map                               #
+# probability calibration: bin-wise isotonic map + Platt top extension        #
 # --------------------------------------------------------------------------- #
+def _fit_platt_logit(pairs, ridge=1e-3, n_iter=100):
+    """2-param Platt scaling on the logit of the raw score: S(x) = 1/(1 +
+    exp(-(A*z + B))), z = logit(x). Newton/IRLS with a tiny ridge. Returns
+    (A, B) or None when the fit is degenerate — A <= 0 means the top data is
+    not increasing in the raw score, so there is nothing to extrapolate
+    with."""
+    zs = []
+    for p, y in pairs:
+        p = min(max(p, 1e-6), 1.0 - 1e-6)
+        zs.append((math.log(p / (1.0 - p)), y))
+    a, b = 0.0, 0.0
+    for _ in range(n_iter):
+        ga = gb = haa = hab = hbb = 0.0
+        for z, y in zs:
+            t = a * z + b
+            s = 1.0 / (1.0 + math.exp(-t)) if t > -700 else 0.0
+            ga += (s - y) * z
+            gb += (s - y)
+            w = s * (1.0 - s)
+            haa += w * z * z
+            hab += w * z
+            hbb += w
+        haa += ridge
+        hbb += ridge
+        det = haa * hbb - hab * hab
+        if det <= 0.0:
+            return None
+        da = (ga * hbb - gb * hab) / det
+        db = (gb * haa - ga * hab) / det
+        a, b = a - da, b - db
+        if abs(da) < 1e-10 and abs(db) < 1e-10:
+            break
+    return (a, b) if a > 0.0 else None
+
+
 def fit_calibration(pairs, n_bins=10, top_frac=0.005, top_bins=4):
     """Bin-wise calibration map from (prob, observed) pairs, isotonic-smoothed
     (pool-adjacent-violators) so it stays monotone. Returns [[p_model, p_cal,
@@ -1148,7 +1183,15 @@ def fit_calibration(pairs, n_bins=10, top_frac=0.005, top_bins=4):
     are equal-count over the bottom (1-top_frac) of forecasts; the rare,
     alert-driving high probabilities (top `top_frac`) get their own equal-count
     bins so they are corrected with the same resolution as the bulk — the
-    global map under-corrected them ~4-5x."""
+    global map under-corrected them ~4-5x.
+
+    Above the top anchor the map is EXTENDED with a Platt curve fit to the top
+    slice's own outcomes (>= 50 pairs, A > 0), anchored at the junction: PAV
+    pools the top bins into flat steps and apply_calibration would otherwise
+    clamp every live forecast above the top anchor to one value — the rank
+    order among alert-driving cells (the product's core output) is lost. The
+    extension is continuous, monotone, and data-fit instead of an arbitrary
+    slope; too-few-pairs maps keep the honest clamp."""
     if not pairs or len(pairs) < 100:
         return None
     pairs = sorted(pairs)
@@ -1173,7 +1216,24 @@ def fit_calibration(pairs, n_bins=10, top_frac=0.005, top_bins=4):
                 i -= 1
         else:
             i += 1
-    return [[b[0], b[1], b[2]] for b in blocks]
+    ext = []
+    if n_top >= 50:
+        pl = _fit_platt_logit(pairs[len(pairs) - n_top:])
+        if pl:
+            a, b0 = pl
+            x_top, y_top = blocks[-1][0], blocks[-1][1]
+            z_top = min(max(x_top, 1e-6), 1.0 - 1e-6)
+            z_top = math.log(z_top / (1.0 - z_top))
+            t = a * z_top + b0
+            s_top = 1.0 / (1.0 + math.exp(-t)) if t > -700 else 0.0
+            for dz in (0.5, 1.0, 1.5, 2.0, 3.0, 4.0):
+                t = a * (z_top + dz) + b0
+                y_e = y_top + ((1.0 / (1.0 + math.exp(-t)) if t > -700 else 0.0) - s_top)
+                y_e = min(y_e, 0.999)
+                if y_e <= y_top:
+                    break
+                ext.append([1.0 / (1.0 + math.exp(-(z_top + dz))), y_e, n_top])
+    return [[b[0], b[1], b[2]] for b in blocks] + ext
 
 
 def apply_calibration(prob, cal, region_map=None, region=None):
