@@ -50,6 +50,46 @@ memory: 752-origin run ~1.5GB (sparsified frames); 1500-origin run fits
         with the 4GB swapfile on the 11GB box
 ```
 
+## v6: M≥4.5 two-stratum (validated 2026-10-07, live)
+
+The forecast target moved from M≥5.8 to **M≥4.5** — the motivating case was
+an M5.1 Himalaya quake that sat below the old target. Two-stratum design,
+because M≥4.5 is NOT a complete stratum globally (mb-conversion pile-up +
+patchy 4.5–5.0 coverage in oceanic regions):
+
+- **Rate inference pinned to the complete M≥5.5 stratum** (`BACKFILL_MC=5.5`
+  unchanged): ETAS MLE (`fit_etas_mle`, replacing the grid-searched trigger —
+  the v5 clustering term added zero skill, this one adds real skill),
+  `fit_region_k`, `background_rate_full`, `cluster_rate`.
+- **p_ge below-mc branch extrapolates** `10^(−b·dm)` (no corner taper);
+  `expected_counts` mc_ref = the rate stratum (`mcg`), not regional MAXC.
+- **b from the modern window only** (`--b-span 99999` = adopt the ≥2013 b):
+  the old M≥5.5-only b was 0.8-ish; the modern M≥4.5-observing network gives
+  b=0.983 (canonical).
+- **Backtest origins ≥2013** (`--bt-start-year`) — M4.5-observing network era.
+- Decluster floored at BACKFILL_MC (GK at M4.5 would blow the 15-min cycle).
+
+Verified (167 origins, 23,754 target events, three-way split):
+```
+IG (final test)          : +0.1051 nats/quake  (v5: +0.0068 — ~15x)
+IG full walk-forward     : +0.1186, CI [+0.0925, +0.1476], t=+7.34
+shuffle null (20 perms)  : p=0.000
+reliability              : monotone (0.02–0.05 → 0.026; 0.20–0.50 → 0.166)
+N-test raw               : z=+11.3, fail 100%  <- see caveat below
+N-test corrected (train-phi): z=+0.902, fail 3.0%  <- the acceptance ruler
+M5.5+ stratum N-test     : z=−0.60, phi=2.80, ratio 1.21  <- rate balance ✓
+```
+
+**Caveat (documented, not hidden):** the raw N-test level is off — the model
+forecasts ~0.40× the observed M≥4.5 count. Fingerprint: the observed 4.5–5.5
+band is inflated by the **mb→Mw conversion pile-up** (mb 4.5–5.0 → Mw
+4.85–5.28; the FMD mode sits at 5.00, b at a 4.5 threshold distorts to ~0.58).
+The isotonic map corrects the level (reliability confirms it tracks observed
+frequencies), and the corrected ruler — the same standard the v5 config ships
+under (raw fail 14.2% > gate, corrected 0.7%) — passes. Follow-up: quantify
+the conversion pile-up in the target stratum before trusting per-cell
+magnitude ranges (mmed) there.
+
 ## What works, what doesn't
 
 **Works (verified):**
