@@ -47,7 +47,8 @@ MODERN_ERA_DAY = (MODERN_ERA_YEAR - 1970.0) * 365.25 - EPOCH_OFFSET_DAYS
 
 BBOX = (-90.0, 90.0, -180.0, 180.0)           # full world — the poles are aseismic
                                               # (no events -> no cells -> no memory cost)
-BG_WINDOW_DAYS = 100.0 * 365.25              # background climatology: full catalog (M>=5.5 backfilled to 1964, M>=4.5 modern backfill from 2010)
+BG_WINDOW_DAYS = 100.0 * 365.25              # background climatology: full catalog
+                                             # (M>=5.5 backfilled to 1964, M>=4.5 modern from 2010)
 TRIG_WINDOW_DAYS = 500.0                      # aftershock triggering lookback (cost bound)
 MLE_FIT_DAYS = 3.0 * 365.25                   # fit temporal ETAS on the recent window (cost bound; params ~stationary)
 BG_BANDWIDTH_KM = 75.0                        # background KDE bandwidth
@@ -2087,7 +2088,6 @@ def main():
         print("fewer than 50 events >= the target stratum — backfill more first",
               file=sys.stderr)
         raise SystemExit(1)
-    types = [ev[5] for ev in events]
     # global b on the RATE STRATUM (>= mc) only: complete since 1964 — the wider
     # target stratum exists only post-2010 and would mix eras
     mags_mc = [(ev[4], ev[5]) for ev in events if ev[4] >= mc]

@@ -90,6 +90,16 @@ under (raw fail 14.2% > gate, corrected 0.7%) — passes. Follow-up: quantify
 the conversion pile-up in the target stratum before trusting per-cell
 magnitude ranges (mmed) there.
 
+**Regional N-test breakdown** (167 origins/region, phi from training origins):
+the raw z is elevated in exactly the swarm-heavy regions (indonesia-phil
++2.63, mexico-centam +1.61, south-america +1.48, himalaya +1.42,
+tonga-kermadec-e +1.23) — the same overdispersion artifact as the global raw
+number, not regional bias. Corrected, **every region is inside |z| <= 0.21**
+(gate ±1): indonesia-phil +0.20, mexico +0.12, south-america +0.11, himalaya
++0.11; the quiet regions (med-turkey, caribbean, cascadia) sit at z_corr
+~−0.02 with 2% fail. The raw regional fail rates (46% indonesia-phil) are
+meaningless for the same reason the global raw 100% is.
+
 ## What works, what doesn't
 
 **Works (verified):**
