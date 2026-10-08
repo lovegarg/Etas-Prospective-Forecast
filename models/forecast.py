@@ -1258,6 +1258,42 @@ def apply_calibration(prob, cal, region_map=None, region=None):
     return prob
 
 
+def to_hz(p, h, h_ref):
+    """Exact Poisson horizon rescale under the model: the rate components are
+    horizon-independent (only the mean x horizon differs), so a raw prob at
+    horizon h maps to its h_ref-equivalent via the same lambda:
+    p_ref = 1 - exp(-(-ln(1-p)/h) * h_ref)."""
+    if p is None or h is None or not h_ref:
+        return p
+    if p <= 0.0:
+        return 0.0
+    one_minus = 1.0 - min(p, 1.0 - 1e-12)
+    if one_minus <= 0.0:
+        return 1.0
+    lam = -math.log(one_minus) / h
+    return 1.0 - math.exp(-lam * h_ref)
+
+
+def apply_calibration_hz(prob, horizon, h_ref, cal, region_map=None, region=None):
+    """Calibrate a non-reference-horizon prob consistently with the map fit at
+    h_ref: rescale to the h_ref-equivalent raw prob (exact Poisson transform),
+    calibrate with the h_ref map, then convert the calibrated rate back to
+    `horizon`. Without this, 1d/30d probs went through the 7d-fitted map RAW —
+    miscalibrated in opposite directions (30d under-reported ~2x, 1d over).
+    At horizon == h_ref this must be the identity — the validated path stays
+    byte-identical."""
+    if not cal or prob is None:
+        return prob
+    p_ref = to_hz(prob, horizon, h_ref)
+    p_ref_cal = apply_calibration(p_ref, cal, region_map, region)
+    if p_ref_cal <= 0.0:
+        return 0.0
+    if p_ref_cal >= 1.0:
+        return 1.0
+    lam_cal = -math.log(1.0 - p_ref_cal) / h_ref
+    return 1.0 - math.exp(-lam_cal * horizon)
+
+
 def shrink_map_toward_global(regional_map, global_map, k=20.0):
     """Empirical-Bayes pooling: each regional bin's observed rate shrinks
     toward the global map's rate at the same x with weight n/(n+k). A sparse
@@ -1309,26 +1345,38 @@ def fit_calibration_regions(pairs_region, n_bins=10, top_frac=0.005, top_bins=4,
     return global_map, regions
 
 
-STACK_FEAT_NAMES = ("clim", "rec", "cl", "fault")
+STACK_FEAT_NAMES = ("clim", "rec", "cl", "fault", "swarm")
 
 
 def stack_features(p_pois, clim, rec, cl, fault_dist,
                    p_scale=STACK_P_SCALE, p_clip=STACK_P_CLIP, keep=None):
     """Feature vector for the ML stacking layer (logistic regression):
     [logit(clip(p_pois)), log10 rates at 3 scales, fault distance (0 = near
-    boundary, 1 = far)]. All bounded so training stays sane. keep: subset of
-    STACK_FEAT_NAMES to include (None = all) — the ablation flag drops
-    near-zero-weight terms and re-scores on holdout. The b-anomaly multiplier
-    is deliberately NOT a feature: it already scales `cl` in both the backtest
-    and the live path, and as a standalone feature it was structurally zero
-    (both training and inference passed None) — its fitted weight was exactly
-    0.0 in every run."""
+    boundary, 1 = far), swarm ratio]. All bounded so training stays sane.
+    keep: subset of STACK_FEAT_NAMES to include (None = all) — the ablation
+    flag drops near-zero-weight terms and re-scores on holdout. The
+    b-anomaly multiplier is deliberately NOT a feature: it already scales
+    `cl` in both the backtest and the live path, and as a standalone feature
+    it was structurally zero (both training and inference passed None) — its
+    fitted weight was exactly 0.0 in every run.
+
+    `swarm` = min(rec/(clim+eps), 100)/100 — a scale-free recency-vs-
+    climatology ratio the linear stack cannot form from the log-rate levels
+    alone: a cell running 20x its background rate is a different beast from
+    one merely high in both, and the ratio is computed from the same
+    (clim, rec) arguments both sites already pass (no extra inputs).
+
+    TRAIN/SERVE CONTRACT: `clim` is the smoothed background ALONE at both
+    sites — the live caller must pass lam_clim, not lam_bg_m (which already
+    folds in w_rec*rec and would double-count the recent signal: once here,
+    once in `rec`)."""
     p = min(max(p_pois if p_pois else 0.0, p_clip), 1.0 - p_clip)
     vals = {"logit": math.log(p / (1.0 - p)),
             "clim": math.log10(1.0 + clim * p_scale),
             "rec": math.log10(1.0 + rec * p_scale),
             "cl": math.log10(1.0 + cl * p_scale),
-            "fault": min(fault_dist if fault_dist is not None else 9999.0, 500.0) / 500.0}
+            "fault": min(fault_dist if fault_dist is not None else 9999.0, 500.0) / 500.0,
+            "swarm": min(rec / (clim + 1e-6), 100.0) / 100.0}
     keep = set(keep) if keep else None
     return tuple(v for name, v in vals.items()
                  if name == "logit" or keep is None or name in keep)
@@ -1405,9 +1453,17 @@ def fit_logit_stack(rows, n_iter=8, ridge=1e-3, max_rows=800_000, min_n=500):
 
 
 def apply_logit_stack(w, feats):
-    """P(event) from the fitted stack weights + a feature vector."""
+    """P(event) from the fitted stack weights + a feature vector. A
+    weight/feature mismatch (older artifact, newer code) truncates LOUDLY
+    rather than crash the snapshot — safe only because new features are
+    appended at the END of the vector, so the leading feats keep their
+    trained positions."""
     if not w:
         return None
+    if len(feats) > len(w) - 1:
+        print(f"WARN: stack has {len(w) - 1} weights for {len(feats)} features"
+              " — truncating (stale artifact?)", file=sys.stderr)
+        feats = feats[:len(w) - 1]
     z = w[0]
     for k, f in enumerate(feats):
         z += w[k + 1] * f
@@ -2042,6 +2098,9 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
     for c, v in lam_rec.items():
         lam_bg_m[c] = lam_bg_m.get(c, 0.0) + w_rec * v
     lam_cl_s = {c: s_w * v for c, v in lam_cl.items()}
+    # horizon the calibration map was FIT at — non-reference horizons must be
+    # rescaled through it (exact Poisson transform), not mapped raw
+    h_ref = cal.get("horizon_days") if isinstance(cal, dict) else None
     out = {}
     for h in horizons:
         exp = expected_counts(lam_bg_m, lam_cl_s, b, mstar, mc, h, b_region, mc_region, mc)
@@ -2050,12 +2109,19 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
         cells_out = []
         for c, p in top:
             fd = fault_dists.get(_fault_key(c)) if fault_dists else None
-            feats = stack_features(p, lam_bg_m.get(c, 0.0), lam_rec.get(c, 0.0),
+            # clim = smoothed background ALONE — lam_bg_m folds in w_rec*rec,
+            # which would double-count the recent signal (once here, once in
+            # the `rec` feature) and skew inference vs the trained weights
+            feats = stack_features(p, lam_clim.get(c, 0.0), lam_rec.get(c, 0.0),
                                    lam_cl.get(c, 0.0), fd, keep=live_keep)
             p_ml = apply_logit_stack(stack_w, feats) if stack_w else None
             rn = region_of(c[0], c[1])
+            if h_ref and abs(h - h_ref) > 1e-9:
+                p_cal = apply_calibration_hz(p, h, h_ref, cal_map, regions_map, rn)
+            else:
+                p_cal = apply_calibration(p, cal_map, regions_map, rn)
             cells_out.append({"lat": c[0], "lon": c[1],
-                              "prob": round(apply_calibration(p, cal_map, regions_map, rn), 6),
+                              "prob": round(p_cal, 6),
                               "prob_ml": round(p_ml, 6) if p_ml is not None else None,
                               "mmed": (round(median_max_mag(lam_bg_m.get(c, 0.0) + lam_cl_s.get(c, 0.0),
                                                             mc, b, h, region_corner(rn)), 2) or None)})
