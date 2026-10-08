@@ -80,15 +80,39 @@ N-test corrected (train-phi): z=+0.902, fail 3.0%  <- the acceptance ruler
 M5.5+ stratum N-test     : z=−0.60, phi=2.80, ratio 1.21  <- rate balance ✓
 ```
 
-**Caveat (documented, not hidden):** the raw N-test level is off — the model
-forecasts ~0.40× the observed M≥4.5 count. Fingerprint: the observed 4.5–5.5
-band is inflated by the **mb→Mw conversion pile-up** (mb 4.5–5.0 → Mw
-4.85–5.28; the FMD mode sits at 5.00, b at a 4.5 threshold distorts to ~0.58).
-The isotonic map corrects the level (reliability confirms it tracks observed
-frequencies), and the corrected ruler — the same standard the v5 config ships
-under (raw fail 14.2% > gate, corrected 0.7%) — passes. Follow-up: quantify
-the conversion pile-up in the target stratum before trusting per-cell
-magnitude ranges (mmed) there.
+**Caveat (quantified 2026-10-07 — the level error is an apples-to-oranges
+comparison, not a data-quality bug):** the model forecasts ~0.40× the
+observed M≥4.5 count, fully decomposed:
+
+1. **Base mismatch (2.33×):** the model's rate inference runs on the
+   **declustered mainshock** series (≥5.5, 245/yr — the ETAS renewal
+   framework excludes aftershocks by design), but the N-test's observed
+   counts include **all events** ≥4.5 (7,575/yr modern).
+2. **b choice (1.31×):** p_ge extrapolates 5.5→4.5 with the declustered
+   b=0.983; the all-events band rate implies b≈1.13 (Aki on the all-types
+   ≥5.5 stratum, n=9577).
+   2.33 × 1.31 = 3.05 ≈ the 3.1× gap. Not fixed: switching the base to
+   all-events would double-count the aftershocks the framework excludes,
+   and the corrected ruler already passes.
+
+**Conversion pile-up (quantified 2026-10-07; mmed caveat resolved):** the
+4.5–5.5 band carries ~52k conv-mb events (~3,100/yr); the Scordilis window
+(mb 4.5–5.0 → Mw 4.855–5.28) is **89% conv-mb**; regional share 60–94%
+(cascadia 16%, the rest 60–94%). But the pile-up distorts the band's FMD
+**shape**, not its **count**: only ~75 events enter the band via conversion
+from below 4.5 (mb < 4.4 barely exists in the catalog) — the conv-mb events
+are real quakes with Mw-equivalent ≥ 4.5. The earlier "inflated band"
+hypothesis is refuted: the observed 7,575/yr is not artifact-inflated, and
+it balances the all-events ≥5.5 rate (571/yr) at b≈1.13 — **1.02×**. That
+b is itself conv-mb-contaminated (mb 5.28–6.2 crossing up inflates the low
+end of the ≥5.5 stratum); the model's b=0.983 is the right choice — fit on
+the clean moment-only ≥5.5 stratum (CMT-grade completeness). The moment-only
+band is severely incomplete below 5.0 (1,334/yr = 0.31× of the moment-world
+implied rate; its FMD *rises* 4.7→5.2) — never filter the target stratum to
+moment-types. mmed is clean: it is the median of the cell's max-magnitude
+distribution via GR extrapolation from the ≥5.5 rate (`median_max_mag`), not
+a band-FMD statistic; values below mc report "below the target with high
+confidence" (dashboard mmed 3.55–4.41).
 
 **Regional N-test breakdown** (167 origins/region, phi from training origins):
 the raw z is elevated in exactly the swarm-heavy regions (indonesia-phil
