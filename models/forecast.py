@@ -1229,6 +1229,59 @@ def brier(pairs):
     return sum((prob - y) ** 2 for prob, y in pairs) / len(pairs)
 
 
+def decision_eval(pairs, ratios=None):
+    """Tier-2 decision quantification (the number a reviewer asks first):
+    per-cell Bernoulli cost-loss. Preparing a cell costs c; an event in an
+    unprepared cell costs L (normalize L=1, so c = the c/L ratio). For each
+    FROZEN c/L ratio (action_thresholds.json — frozen BEFORE any outcome
+    scoring): the expected cost of the break-even threshold rule (prepare a
+    cell when its probability >= c/(c+L)) vs the two dumb baselines —
+    'always prepare' and 'never'. If the rule doesn't beat 'always prepare',
+    the forecast has zero decision value no matter how well-calibrated, and
+    that is reported, not hidden. Also the ROC summary: FAR at POD 0.5.
+    pairs: (prob, observed, ...) per cell-window."""
+    if not pairs or len(pairs) < 100:
+        return None
+    if ratios is None:
+        ratios = (0.01, 0.03, 0.05, 0.1)
+    n = len(pairs)
+    n_ev = sum(y for _, y, *_ in pairs)
+    rows = []
+    for ratio in ratios:
+        p_star = ratio / (1.0 + ratio)
+        cost_rule = cost_never = 0.0
+        n_prep = n_hit = 0
+        for p, y, *_ in pairs:
+            prep = p >= p_star
+            cost_rule += (ratio if prep else 0.0) + (1.0 if (y and not prep) else 0.0)
+            cost_never += y
+            n_prep += prep
+            n_hit += (y and prep)
+        cost_always = ratio * n
+        rows.append({"c_over_l": ratio, "p_star": round(p_star, 6),
+                     "cost_rule": round(cost_rule / n, 8),
+                     "cost_never": round(cost_never / n, 8),
+                     "cost_always": round(cost_always / n, 8),
+                     "prep_frac": round(n_prep / n, 6),
+                     "pod": round(n_hit / n_ev, 4) if n_ev else None,
+                     "beats_never": cost_rule < cost_never,
+                     "beats_always": cost_rule < cost_always})
+    # ROC summary: false-alarm ratio once half the events are captured
+    sp = sorted(((p, y) for p, y, *_ in pairs), key=lambda t: -t[0])
+    n_ev = sum(y for _, y in sp) or 1
+    pod = far = None
+    hits = fa = 0
+    for p, y in sp:
+        hits += y
+        fa += (1 - y)
+        if hits / n_ev >= 0.5:
+            alerts = hits + fa
+            pod = round(hits / n_ev, 4)
+            far = round(fa / alerts, 4) if alerts else None
+            break
+    return {"ratios": rows, "pod50": {"pod": pod, "far": far}}
+
+
 def ig_t_test(diffs):
     """Paired one-sample T-test (CSEP-style) on per-origin IG differences
     (model vs background) against 0. Normal-approximation p-value — stdlib
@@ -2087,6 +2140,10 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     brier_raw = brier([(p, y) for p, y, _ in pairs_region[half_pairs:]])
     brier_cal = brier([(apply_calibration(p, cal_hold, regions_hold, r), y)
                        for p, y, r in pairs_region[half_pairs:]])
+    # Tier-2 decision quantification on the untouched final-test slice, at the
+    # FROZEN ratios (action_thresholds.json) — the decision layer's evidence
+    decision = decision_eval([(apply_calibration(p, cal_hold, regions_hold, r), y)
+                              for p, y, r in pairs_region[half_pairs:]])
     return {"ig_per_quake": ig, "ig_holdout": ig_holdout, "ll_model": ll_model, "ll_bg": ll_bg,
             "ig_final_test": ig_final_test,
             "n_z_final": n_z_final, "n_fail_final_frac": n_fail_final,
@@ -2127,7 +2184,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             "mu_final": pr.get("mu"), "mu_at_floor": pr.get("mu_at_floor"),
             "band_factor": (band_factors[-1] if band_factors else None),
             "band_factor_mean": (sum(band_factors) / len(band_factors)
-                                 if band_factors else None)}
+                                 if band_factors else None),
+            "decision": decision}
 
 
 # --------------------------------------------------------------------------- #
@@ -2478,6 +2536,23 @@ def main():
             print(f"  band factor (deconvolved level)  : {bt['band_factor']:.3f}"
                   f"  mean {bt.get('band_factor_mean') or 0:.3f}"
                   f"  (observed/implied M>={bt.get('mstar', 0):g} — #4 below-mc correction)")
+        dec = bt.get("decision")
+        if dec:
+            print("== decision layer (Tier 2, frozen ratios, final-test slice) ==\n")
+            for r in dec["ratios"]:
+                verdict = "beats both" if (r["beats_never"] and r["beats_always"]) else (
+                    "beats never" if r["beats_never"] else (
+                        "beats always" if r["beats_always"] else "BEATS NEITHER"))
+                print(f"  c/L {r['c_over_l']:.2f}  p*={r['p_star']:.4f}"
+                      f"  cost rule/never/always: {r['cost_rule']:.5f}/{r['cost_never']:.5f}/{r['cost_always']:.5f}"
+                      f"  prep {r['prep_frac'] * 100:.1f}%"
+                      f"  POD {r['pod'] if r['pod'] is not None else float('nan'):.2f}"
+                      f"  -> {verdict}")
+            p50 = dec.get("pod50") or {}
+            if p50.get("pod") is not None:
+                print(f"  ROC: POD {p50['pod']:.2f} at FAR {p50['far'] if p50['far'] is not None else float('nan'):.2f}"
+                      "  (false-alarm ratio once half the events are captured)")
+            print()
         if bt.get("n_z_holdout_mean") is not None:
             print(f"  N-test  holdout z / fail fraction: {bt['n_z_holdout_mean']:+.3f}"
                   f" / {bt['n_fail_holdout_frac'] * 100:.1f}%")
@@ -2582,7 +2657,8 @@ def main():
              "n_fc_mean": bt.get("n_fc_mean"), "n_fc2_mean": bt.get("n_fc2_mean"),
              "n_target2": bt.get("n_target2"), "b_span_days": args.b_span,
              "mu_final": bt.get("mu_final"), "mu_at_floor": bt.get("mu_at_floor"),
-             "band_factor": bt.get("band_factor"), "band_factor_mean": bt.get("band_factor_mean")}), indent=2))
+             "band_factor": bt.get("band_factor"), "band_factor_mean": bt.get("band_factor_mean"),
+             "decision": bt.get("decision")}), indent=2))
         print(f"  skill summary -> {skill_out.name}\n")
 
     if args.bw_sweep:

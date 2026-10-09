@@ -299,6 +299,45 @@ trust (and carries L'Aquila-grade liability). The only viable "govt
 life-saving" shape: **this project is a validated decision-support input;
 the agency issues.** Document this posture on every published surface.
 
+## Governance & change control
+
+**Recalibration policy (no silent tweaks):** every recalibration →
+1. passes the gate (the corrected-ruler ruler + rank resolution + the
+   IG pick — a change that does not improve held-out skill is not
+   published),
+2. gets a version tag (v6, v6.1, v6.2, … — recorded in this file),
+3. is RECORDED (the artifacts + the gate log retained; `forecast_history`
+   keeps every published snapshot so the prospective record shows exactly
+   what was live when),
+4. then deployed.
+The frozen decision layer (`models/action_thresholds.json`,
+`frozen_before_scoring: true`) is never tuned after outcomes exist; its
+thresholds are committed before any scoring window.
+
+**Decision layer (Tier 2, v1 frozen 2026-10-09):** the ladder has exactly
+ONE rung the forecast's real power justifies:
+`Normal │ baseline rate │ "Know your plan. Secure heavy items."` —
+probabilities convey how much attention to pay, not escalation. This system
+makes no official warnings and takes none. The decision is QUANTIFIED, not
+just declared: `decision_eval` (per-cell Bernoulli cost-loss at frozen c/L
+ratios, vs the "always prepare" and "never" baselines; ROC FAR-at-POD-0.5)
+runs in every backtest on the untouched final-test slice — if the threshold
+rule doesn't beat "always prepare", that is reported, not hidden.
+
+**Incident runbook:**
+- **Feed death**: ingest steps log OK/FAIL per step; failures exit non-zero
+  quakes-ingest.service`; check the USGS feed status; the DB keeps the last
+  good state (stale data is surfaced, never silently mixed).
+- **Staleness**: the snapshot carries `computed_at`; the API surfaces it
+  (`calibrated: false` when the map is missing); a stale snapshot is
+  preferable to a fabricated one — never backfill forecasts for lapsed
+  windows from current params.
+- **Rollback**: the gate keeps rejected artifacts in `/tmp/bt*_` for review;
+  the previous release's `models/*.json` are in git — rollback = restore the
+  previous version tag + restart `quakes-api.service`.
+- **Model mismatch guard**: `apply_logit_stack` truncates loudly (never
+  crashes the snapshot) when the artifact and code disagree.
+
 ## What works, what doesn't
 
 **Works (verified):**
