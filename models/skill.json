@@ -1,5 +1,5 @@
 {
-  "fitted_at": "2026-10-08T18:21:04.211323+00:00",
+  "fitted_at": "2026-10-08T21:48:15.433204+00:00",
   "mstar": 4.5,
   "horizon_days": 7.0,
   "grid_deg": 1.0,
@@ -145,5 +145,7 @@
   "n_target2": 1687,
   "b_span_days": 99999.0,
   "mu_final": 1.118135945432734,
-  "mu_at_floor": false
+  "mu_at_floor": false,
+  "band_factor": 1.0,
+  "band_factor_mean": 1.0
 }
