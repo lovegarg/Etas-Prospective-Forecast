@@ -190,6 +190,11 @@ Today: strong tier-1 scaffolding, nothing in tier 2, partial tier 3.
   5.5 floor exists because sub-5.5 coverage is patchy; regional MAXC drifts
   with the live polls. Inferring rates below local Mc would be fabrication —
   the two-stratum design is the mitigation, not a virtue.
+- **Scope of applicability / equity honesty.** The model only works where the
+  catalog can verify it — which excludes many high-risk, low-instrumentation
+  regions where lives are most at stake. The long-term bar: **refuse to
+  forecast below local Mc rather than extrapolate, and say so**; the UI must
+  not imply coverage it doesn't have.
 
 **Missing (tier-1 gaps):**
 - CSEP-style paired T/W-tests vs explicit named baselines (the IG vs
@@ -238,6 +243,61 @@ Today: strong tier-1 scaffolding, nothing in tier 2, partial tier 3.
 - **Authority & deferral** — every published surface must visibly defer to
   USGS/PTWC/local civil protection, or it fragments trust in the real
   warners.
+- **Governance & change control.** Frozen, versioned model releases with NO
+  silent recalibration — the v6.1 top-extension is exactly the risk (a quiet
+  change invalidates the prospective record). Formalize: model card,
+  immutable version tags, a documented recalibration policy, an incident
+  runbook. The SLA/SPOF items above are the infrastructure half; this is the
+  missing governance half.
+- **Coverage honesty in the UI** — no surface may imply uniform reliability;
+  regions below the verification bar must be visibly marked (or refused).
+
+## The three true blockers (nothing else matters until these exist)
+
+1. **Build Tier 2 — the decision layer. This is the whole ballgame.** Not
+   more model tuning. Convert probability → action and prove the conversion
+   has value:
+   - **Declare protective actions matched to the forecast's real power.** Be
+     honest about what a 7-day, low-absolute-probability forecast can
+     justify: preparedness-grade actions only (secure contents, verify evac
+     routes, check supplies; for agencies: pre-position responders, inspect
+     critical infrastructure/lifelines). **Never evacuation** — the
+     probabilities don't support it, and implying they do is the dangerous
+     failure mode. Model the ladder on an existing advisory-level system
+     (USGS/GNS Operational Earthquake Forecasting, INGV post-L'Aquila);
+     don't invent one.
+   - **Quantify the decision, not just the forecast.** Cost-loss model →
+     expected-cost reduction vs the two dumb baselines ("always do baseline
+     prep" and "never"). ROC / FAR-at-a-useful-POD. If the forecast doesn't
+     beat "always prepare," it has zero decision value no matter how
+     well-calibrated. This is the number a government asks for first.
+   - **Freeze the thresholds in advance.** A probability→action threshold
+     chosen after seeing outcomes is worthless.
+2. **Accrue a prospective track record — there is no code shortcut, only
+   calendar time.** The `forecast_history` archive is the mechanism; it has
+   to run for months/years and be scored publicly, exactly as published. No
+   agency adopts a forecast without a prospective skill record. Start the
+   clock and publish the running scoreboard AS the record (not the
+   retrospective backtests). Longest-lead item — treat elapsed time as the
+   critical path.
+3. **Independent validation + an accreditation path** — this is what "govt
+   release" actually means. Governments don't adopt de novo models; they
+   adopt through recognized channels:
+   - CSEP submission (closes the named T/W-test gap with genuinely external,
+     prospective testing).
+   - Peer-reviewed methods paper — the currency of scientific trust; it also
+     forces the corrected-ruler justification into the open.
+   - Alignment with an operational authority — USGS OEF, GNS Science (NZ),
+     INGV, JMA. The realistic model is decision support to an official
+     agency, never direct-to-public warning.
+
+## Legal & authority posture (decide and document now — it changes the product)
+
+You cannot be an issuing warning authority — that is a government function,
+and issuing anything that competes with official warnings fragments public
+trust (and carries L'Aquila-grade liability). The only viable "govt
+life-saving" shape: **this project is a validated decision-support input;
+the agency issues.** Document this posture on every published surface.
 
 ## What works, what doesn't
 
