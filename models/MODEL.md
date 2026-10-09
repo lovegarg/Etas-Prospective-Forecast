@@ -134,6 +134,98 @@ number, not regional bias. Corrected, **every region is inside |z| <= 0.21**
 ~−0.02 with 2% fail. The raw regional fail rates (46% indonesia-phil) are
 meaningless for the same reason the global raw 100% is.
 
+## What it would take to call this life-saving (the three tiers)
+
+Honest framing (external review, 2026-10-08): this project is credible as a
+**probabilistic aftershock / seismicity-preparedness tool** and should be
+marketed as exactly that. "Life-saving" is earned only after tier 2 exists.
+Today: strong tier-1 scaffolding, nothing in tier 2, partial tier 3.
+
+### Tier 1 — scientific validity: can it forecast?
+
+**Exists:**
+- N-test (counts, corrected ruler), **S-test** (spatial allocation:
+  multinomial LL of the observed counts under the model's normalized spatial
+  rates vs the background's — `s_test_mean`/`s_test_pos_frac`), **M-test**
+  (E[Mmax] vs observed max), L-test-ish (Poisson logL model vs background),
+  spatial shuffle-null, **IG vs the smoothed-seismicity baseline** (the
+  background IS smoothed seismicity — the IG measures the gain over it),
+  Mc per region (MAXC per region, refit per origin/serve), prospective
+  archive (`archive_snapshot`: timestamped snapshots + frozen params into
+  `forecast_history`, INSERT-only — the hindsight defense).
+
+**Named tensions (stated, not hidden — a reviewer will find these):**
+- **The corrected ruler is a measurement correction, not the model's native
+  output.** The raw N-test fails 100%; the model passes only after the
+  train-phi + overdispersion correction. That correction is (a) non-circular
+  (phi from training origins, applied to untouched slices), (b)
+  mechanism-explained (ETAS overdispersion, phi=2.2), and (c) prospectively
+  checkable via the archive — but it must also be validated PROSPECTIVELY:
+  the archived forecasts' outcomes, scored exactly as published, are the
+  real bar. "Raw model fails, so we built a ruler that makes it pass" is the
+  accusation to answer every time the corrected number is quoted; the raw
+  and corrected are always shown together, never the corrected alone.
+- **Decompose ≠ excuse.** The 2.33x (mains-vs-all) + 1.31x (b-choice)
+  decomposition explains where the raw gap comes from; both are still live
+  errors. The #4 band factor now corrects the b-choice part MECHANICALLY
+  (the deconvolved band rate implies b_eff = b + log10(factor), fitted per
+  train window) — but it is a level calibration fitted to the observed band:
+  it must be validated prospectively like every other correction, and the
+  gate publishes the ablated model whenever the correction does not improve
+  held-out skill.
+- **Mc per region/era is a completeness problem, not a design choice.** The
+  5.5 floor exists because sub-5.5 coverage is patchy; regional MAXC drifts
+  with the live polls. Inferring rates below local Mc would be fabrication —
+  the two-stratum design is the mitigation, not a virtue.
+
+**Missing (tier-1 gaps):**
+- CSEP-style paired T/W-tests vs explicit named baselines (the IG vs
+  climatology covers "beat smoothed seismicity"; the paired-permutation
+  upgrade is on the roadmap).
+- Formal CSEP-consistent L/CL-test reporting (the Poisson logL exists; the
+  presentation does not).
+
+### Tier 2 — decision utility: can anyone act on it? (NOTHING EXISTS)
+
+- **No threshold→action layer.** A probability number must change a decision
+  to save a life; "1.2% chance of M≥5 in 7 days" with no recommended action
+  saves no one regardless of calibration. Needed: probability → recommended
+  action, with the false-alarm vs missed-event tradeoff quantified (ROC
+  curve, cost-loss model, FAR at a useful POD). Operational aftershock
+  systems (USGS) live or die on this.
+- **Category discipline (ruthless):** the thing that saves seconds-to-minutes
+  is EEW (ShakeAlert/JMA) — detection of a rupture already underway. A 7-day
+  probabilistic forecast is **preparedness, not warning**. The dashboard's
+  EEW overlay already carries this discipline (comparison-only, defers to
+  official systems); every "life-saving" claim must carry it too.
+- Conflating preparedness with warning is the single biggest way this
+  project could mislead.
+
+### Tier 3 — operational & communication integrity (partial)
+
+**Exists:**
+- EEW/tsunami overlays defer visibly to ShakeAlert/JMA/PTWC/NOAA
+  ("comparison only — we do not connect to these systems"; "the quake IS the
+  warning ... official arrival/inundation forecasts come from
+  PTWC/JMA/NOAA").
+- HTML-escaping of all API-derived strings; staleness surfaced
+  ("calibrated": false flag); ingest failures tracked, exit non-zero; a mini
+  live scoreboard (hit rate over the last N of resolved predictions).
+
+**Missing:**
+- **Risk communication is itself safety-critical.** Probabilities that read
+  like predictions can cause panic, complacency, or economic harm
+  (L'Aquila precedent: scientists convicted over mis-communicated
+  reassurance). Phrasing is part of the safety system, not decoration.
+  architecture: no uptime target, no failover; feed-death behavior is
+  log-and-exit. "Life-saving" implies an SLA.
+- **Continuous public verification** — a live scoreboard showing the
+  forecast AND the outcome every window (the mini scoreboard is a start,
+  not the bar).
+- **Authority & deferral** — every published surface must visibly defer to
+  USGS/PTWC/local civil protection, or it fragments trust in the real
+  warners.
+
 ## What works, what doesn't
 
 **Works (verified):**
