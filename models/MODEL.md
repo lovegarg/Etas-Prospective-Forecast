@@ -194,7 +194,13 @@ Today: strong tier-1 scaffolding, nothing in tier 2, partial tier 3.
   catalog can verify it — which excludes many high-risk, low-instrumentation
   regions where lives are most at stake. The long-term bar: **refuse to
   forecast below local Mc rather than extrapolate, and say so**; the UI must
-  not imply coverage it doesn't have.
+  not imply coverage it doesn't have. LIVE MITIGATION (2026-10-09): the
+  snapshot carries `coverage` — per-region resolved-prediction counts from
+  `forecast_history` (closed windows only, each an independent sample);
+  regions below the floor (20, the same k=20 as the bin floor) have their
+  cells **dimmed + marked "unverified" on the dashboard, never hidden**; the
+  counts grow as the archive accrues, so the flag doubles as a progress
+  display for the prospective record.
 
 **Missing (tier-1 gaps):**
 - CSEP-style paired T/W-tests vs explicit named baselines (the IG vs
