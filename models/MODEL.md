@@ -90,6 +90,19 @@ otherwise). Gate re-passed (all 5 corrected-ruler gates + the new
 `extension_engaged` gate: 15 anchors, map reaches x=0.929 → y=0.489).
 Live top cells now resolve: 48.9 / 48.9 / 26.0 / 18.1 / 16.3 / 13.5%.
 
+**v6.2 — #3/#4 gate (2026-10-08): REJECTED from publication; code kept
+behind flags.** The per-region alpha (#3, full per-origin refit) + the
+band-factor level correction (#4, deconvolved Scordilis scatter) were built
+and gated: all 5 corrected-ruler gates passed and the raw N-test improved
+(z 11.3 → 9.05, fail 100% → 89.8%; band factor 1.876 final, mean 1.42 — the
+deconvolution works mechanically), **BUT held-out IG fell 34%** (0.0697 vs
+0.1051 #2-state). The gate's IG pick published the #2-state artifacts; the
+code ships with both OFF (defaults = the validated state;
+`--region-alpha`/`--band-factor` enable explicitly). Honest finding: the
+band factor's level correction does NOT translate to skill (it inflates
+probabilities in the wrong places), and the per-region alpha overfits the
+recent window. Revisit only with more validation data.
+
 **Caveat (quantified 2026-10-07 — the level error is an apples-to-oranges
 comparison, not a data-quality bug):** the model forecasts ~0.40× the
 observed M≥4.5 count, fully decomposed:

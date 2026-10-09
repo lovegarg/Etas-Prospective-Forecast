@@ -299,7 +299,14 @@ def p_ge(mstar, mc, b, corner=None):
         return 0.0
     dm = mstar - mc
     if dm <= 0.0:
-        return 10 ** (-b * dm)
+        if dm == 0.0:
+            return 1.0
+        # level correction (#4): the deconvolved band rate implies a higher
+        # effective b below completeness — the factor enters as a b-increment
+        # (b_eff = b + log10(BAND_FACTOR)), continuous at the boundary, and
+        # makes the implied band rate reproduce the deconvolved observed rate
+        # exactly. BAND_FACTOR defaults to 1.0 (uncorrected).
+        return (10.0 ** b * BAND_FACTOR) ** (-dm)
     p = 10 ** (-b * dm)
     if corner is None:
         corner = CORNER_MC_GLOBAL
@@ -373,6 +380,70 @@ def bspan_regions(train, t_now, b, mc, b_span_days):
 
 
 CELL_PARAMS = {}
+
+# below-mc GR-extrapolation level correction (#4): the model's implied M>=mstar
+# band rate vs the DECONVOLVED observed band rate — the factor closes the
+# b-choice part of the raw N-test gap (the mains-vs-all part is already
+# handled by the rate balance: the per-cell rates sum to the all-events >=mc
+# rate). Set per walk-forward origin in the backtest (train window only — no
+# look-ahead) and per serve cycle; p_ge's below-mc branch multiplies by it.
+# Default 1.0 = uncorrected (the ablation flag --no-band-factor pins it).
+BAND_FACTOR = 1.0
+SIGMA_MB_MW = 0.3    # Scordilis mb->Mw conversion scatter (sd, mag units)
+
+# module flags, set from args in main(); read at call time (not def time).
+# DEFAULTS = the validated #2-state (both OFF): the #3/#4 gate (2026-10-08)
+# showed the per-region alpha + band factor REDUCE held-out IG 34%
+# (0.0697 vs 0.1051) — improvements ship only after a gate picks them, so
+# off is the honest default; --region-alpha/--band-factor enable explicitly.
+REGION_ALPHA = False
+BAND_CORRECTION = False
+
+
+def _apply_band_factor(f):
+    global BAND_FACTOR
+    BAND_FACTOR = f
+
+
+def set_band_factor(events, mstar, mc, b, t_now=None, modern_cutoff=None,
+                    enabled=None):
+    """Compute and set the module-global BAND_FACTOR: the deconvolved observed
+    M>=mstar band rate divided by the model's implied rate (all-events >=mc
+    rate x straight-GR p_ge). Deconvolution: conv-mb events carry Scordilis
+    scatter — each is weighted by P(true Mw >= mstar) = 1 - Phi((mstar - m)/
+    sigma); moment/ms/ml events are real (pass-through, weight 1). The
+    moment-only band's incompleteness below ~5.0 means the corrected rate is
+    still an UNDER-estimate — the factor errs conservative. Bounded
+    [0.25, 10]. Returns the factor; enabled=False pins it at 1.0."""
+    global BAND_FACTOR
+    if enabled is None:
+        enabled = BAND_CORRECTION
+    if not enabled or not b or not events:
+        BAND_FACTOR = 1.0
+        return 1.0
+    t1 = t_now if t_now is not None else events[-1][1]
+    cutoff = modern_cutoff if modern_cutoff is not None else MODERN_ERA_DAY
+    band = [e for e in events if cutoff <= e[1] <= t1 and e[4] is not None]
+    if not band:
+        BAND_FACTOR = 1.0
+        return 1.0
+    years = max((t1 - cutoff) / (365.25 * 86400.0), 1e-9)
+    sq2 = SIGMA_MB_MW * math.sqrt(2.0)
+    wsum = 0.0
+    for _, _, _, _, m, mt, *_ in band:
+        if (mt or "").lower() == "mb":
+            # P(true Mw >= mstar | observed Mw-equiv m under Scordilis scatter)
+            wsum += 1.0 - 0.5 * (1.0 + math.erf((mstar - m) / sq2))
+        else:
+            wsum += 1.0
+    obs_band = wsum / years
+    rate_ev = [e for e in band if e[4] >= mc]
+    implied = (len(rate_ev) / years) * p_ge(mstar, mc, b, None)
+    if implied <= 0.0:
+        BAND_FACTOR = 1.0
+        return 1.0
+    BAND_FACTOR = min(max(obs_band / implied, 0.25), 10.0)
+    return BAND_FACTOR
 
 
 def b_anomaly(events, i0, i1, grid_deg, t_now, b_region, mc_region, b_global, mc_global,
@@ -715,71 +786,97 @@ def fit_etas_mle(events, mc, t0=None, t1=None):
 
 
 def fit_region_k(train, mc, params, window_days=MLE_FIT_DAYS, min_pairs=200,
-                 n_passes=2, n_golden=40):
-    """Per-region ETAS productivity K_r by coordinate ascent: with (mu, alpha,
-    c, p) held at the global fit, the log-likelihood is affine in each K_r
-    (log of an affine rate minus an affine penalty — concave, so
-    golden-section is valid) evaluated on precomputed per-trigger productivity
-    weights. A single global K cannot fit Tohoku-style aftershock storms and
-    stable interiors at once. Runs on the same recent window as the MLE (cost:
-    the trigger-weight matrix is O(n*k) once per fit); regions with too few
-    triggering pairs keep the global K. Returns {region_name: K_r}."""
+                 n_passes=2, n_golden=40, fit_alpha=None):
+    """Per-region ETAS productivity K_r AND magnitude-scaling alpha_r by
+    coordinate ascent: with (mu, c, p) held at the global fit, the
+    log-likelihood is affine in each K_r (log of an affine rate minus an
+    affine penalty — concave, so golden-section is valid); alpha_r enters
+    inside the exp() trigger weights, so it is searched on a bounded grid
+    around the current value with a golden refine on the best bracket (1-D,
+    non-concave — no closed form). A single global K/alpha cannot fit
+    Tohoku-style aftershock storms and stable interiors at once. Runs on the
+    same recent window as the MLE (cost: the per-region pair lists are built
+    once; the region's weight column + productivity integral are recomputed
+    per alpha candidate); regions with too few triggering pairs keep the
+    global K/alpha. fit_alpha=None reads the REGION_ALPHA module flag (the
+    --no-region-alpha ablation pins it off). Returns
+    ({region_name: K_r}, {region_name: alpha_r})."""
+    if fit_alpha is None:
+        fit_alpha = REGION_ALPHA
     K = params["K"]
     alpha, c, p, mu = params["alpha"], params["c"], params["p"], params["mu"]
     t1 = train[-1][1]
-    # rate stratum only (>= mc): consistent with the MLE — K_r scales the same
-    # stratum the global K was fit on
+    # rate stratum only (>= mc): consistent with the MLE — K_r/alpha_r scale
+    # the same stratum the global K/alpha were fit on
     fit_ev = [e for e in train if e[1] >= t1 - window_days and e[4] >= mc]
     if len(fit_ev) < 200:
-        return {}
+        return {}, {}
     n = len(fit_ev)
     t0 = fit_ev[0][1]
     times = [e[1] for e in fit_ev]
+    mags = [e[4] for e in fit_ev]
     regs = [region_of(e[2], e[3]) for e in fit_ev]
     r_names = sorted({r for r in regs if r})
     r_idx = {r: i for i, r in enumerate(r_names)}
     nr = len(r_names)
     if nr == 0:
-        return {}
-    A = [[0.0] * nr for _ in range(n)]           # trigger weight at event i from region r
-    G = [0.0] * n                                # ...from unregioned triggers (global K, fixed)
-    B = [0.0] * nr                               # per-region productivity integral (closed-form Omori)
-    pairs = [0] * nr
+        return {}, {}
+    r_pairs = [[] for _ in range(nr)]            # (target i, dt, trigger mag) per region
+    G = [0.0] * n                                # trigger weight from unregioned events (global alpha, fixed)
+    hs = [0.0] * n                               # closed-form Omori integral per event (for B)
+    pairs_ct = [0] * nr
     om1 = 1.0 - p
-    E = [math.exp(alpha * (e[4] - mc)) for e in fit_ev]   # hoisted per-event weights
     j_start = 0
     for i in range(n):
         ti = times[i]
         while times[j_start] < ti - TRIG_WINDOW_DAYS:
             j_start += 1
-        Ai = A[i]
         gi = 0.0
         for j in range(j_start, i):
             dt = ti - times[j]
             if dt <= 0:
                 continue
-            w = E[j] * (dt + c) ** (-p)
             rj = r_idx.get(regs[j])
             if rj is None:
-                gi += w
+                gi += math.exp(alpha * (mags[j] - mc)) * (dt + c) ** (-p)
             else:
-                Ai[rj] += w
-                pairs[rj] += 1
+                r_pairs[rj].append((i, dt, mags[j]))
+                pairs_ct[rj] += 1
         G[i] = gi
     for j in range(n):
         tj = times[j]
         a = t1 - tj + c
         bnd = max(t0, tj) - tj + c
-        h = math.log(a) - math.log(bnd) if p == 1.0 else (a ** om1 - bnd ** om1) / om1
-        rj = r_idx.get(regs[j])
-        if rj is not None:
-            B[rj] += E[j] * h
-    active = {r_names[i] for i in range(nr) if pairs[i] >= min_pairs}
+        hs[j] = math.log(a) - math.log(bnd) if p == 1.0 else (a ** om1 - bnd ** om1) / om1
+    active = {r_names[i] for i in range(nr) if pairs_ct[i] >= min_pairs}
     if not active:
-        return {}
+        return {}, {}
+
+    def a_col_b(ri, al):
+        """Region ri's trigger-weight column and productivity integral at
+        alpha = al — O(pairs_r + n_r) per candidate."""
+        col = [0.0] * n
+        for i, dt, m in r_pairs[ri]:
+            col[i] += math.exp(al * (m - mc)) * (dt + c) ** (-p)
+        bb = 0.0
+        for j in range(n):
+            if r_idx.get(regs[j]) == ri:
+                bb += math.exp(al * (mags[j] - mc)) * hs[j]
+        return col, bb
+
     gr = (math.sqrt(5.0) - 1.0) / 2.0
     k = [K] * nr
-    for _ in range(n_passes):
+    alpha_r = [alpha] * nr
+    A = [[0.0] * nr for _ in range(n)]
+    B = [0.0] * nr
+    for pi in range(n_passes):
+        # materialize the weight matrix with the CURRENT alpha vector
+        for r in range(nr):
+            col, bb = a_col_b(r, alpha_r[r])
+            B[r] = bb
+            for i in range(n):
+                A[i][r] = col[i]
+        alpha_pass = fit_alpha and pi == 0        # search alpha once; later passes re-golden K only
         for ri in range(nr):
             if r_names[ri] not in active:
                 continue
@@ -808,7 +905,37 @@ def fit_region_k(train, mc, params, window_days=MLE_FIT_DAYS, min_pairs=200,
                     x1 = hi - gr * (hi - lo)
                     f1 = f(x1)
             k[ri] = 0.5 * (lo + hi)
-    return {r_names[i]: k[i] for i in range(nr) if r_names[i] in active}
+            if alpha_pass:
+                # bounded grid around the current alpha_r, then golden refine
+                # within the best bracket — the loglik is not concave in alpha
+                def fa(al):
+                    col, bb = a_col_b(ri, al)
+                    s = 0.0
+                    for i in range(n):
+                        v = base[i] + k[ri] * col[i]
+                        s += math.log(v if v > 1e-300 else 1e-300)
+                    return s - k[ri] * bb
+
+                g_pts = [alpha_r[ri] + d for d in (-0.3, -0.15, 0.0, 0.15, 0.3)]
+                fvals = [fa(al) for al in g_pts]
+                bi = max(range(len(g_pts)), key=lambda i2: fvals[i2])
+                lo_a = g_pts[max(0, bi - 1)]
+                hi_a = g_pts[min(len(g_pts) - 1, bi + 1)]
+                x1 = hi_a - gr * (hi_a - lo_a)
+                x2 = lo_a + gr * (hi_a - lo_a)
+                f1, f2 = fa(x1), fa(x2)
+                for _ in range(15):
+                    if f1 < f2:
+                        lo_a, x1, f1 = x1, x2, f2
+                        x2 = lo_a + gr * (hi_a - lo_a)
+                        f2 = fa(x2)
+                    else:
+                        hi_a, x2, f2 = x2, x1, f1
+                        x1 = hi_a - gr * (hi_a - lo_a)
+                        f1 = fa(x1)
+                alpha_r[ri] = 0.5 * (lo_a + hi_a)
+    return ({r_names[i]: k[i] for i in range(nr) if r_names[i] in active},
+            {r_names[i]: alpha_r[i] for i in range(nr) if r_names[i] in active})
 
 
 def background_rate_full(train, mc, params, mu_span_days=None):
@@ -843,14 +970,17 @@ def background_rate_full(train, mc, params, mu_span_days=None):
     K = params["K"]
     alpha, c, p = params["alpha"], params["c"], params["p"]
     k_region = params.get("K_region") or {}
+    a_region = params.get("alpha_region") or {}
     om1 = 1.0 - p
     lam_trig = 0.0
     for _, d, lat, lon, m, _, _ in train:
-        kr = (k_region.get(region_of(lat, lon)) if k_region else None) or K
+        rn = region_of(lat, lon)
+        kr = (k_region.get(rn) if k_region else None) or K
+        al = (a_region.get(rn) if a_region else None) or alpha
         a = t1 - d + c
         bnd = max(t0, d) - d + c
         h = math.log(a) - math.log(bnd) if p == 1.0 else (a ** om1 - bnd ** om1) / om1
-        lam_trig += kr * math.exp(alpha * (m - mc)) * h
+        lam_trig += kr * math.exp(al * (m - mc)) * h
     lam_obs = len(obs) / span
     return max(0.05 * lam_obs, lam_obs - lam_trig / span)
 
@@ -967,6 +1097,7 @@ def cluster_rate(events, cells, t_now, params, mc,
     bearing is known, and halved for deep (slab) mainshocks."""
     K, alpha, c, p = params["K"], params["alpha"], params["c"], params["p"]
     k_region = params.get("K_region") or {}
+    a_region = params.get("alpha_region") or {}
     two_h2 = 2.0 * bw_km * bw_km
     reach = 3.0 * bw_km / DEG_KM
     cell_list = list(cells)
@@ -980,7 +1111,8 @@ def cluster_rate(events, cells, t_now, params, mc,
             continue      # rate stratum: K/alpha were fit on >=mc triggers only —
                           # sub-mc events would add triggering the MLE never modelled
         kr = (k_region.get(region_of(lat, lon)) if k_region else None) or K
-        g = kr * math.exp(alpha * (mag - mc)) * (t_now - day + c) ** (-p)
+        al = (a_region.get(region_of(lat, lon)) if a_region else None) or alpha
+        g = kr * math.exp(al * (mag - mc)) * (t_now - day + c) ** (-p)
         if dep is not None and dep >= DEEP_DEPTH_KM:
             g *= DEEP_PRODUCTIVITY
         if g <= 0:
@@ -1521,6 +1653,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
 
     # pass 1: per-origin background components + triggering rate + observed
     frames = []            # (lam_clim, lam_rec, lam_cl, observed, b_region, mc_region)
+    band_factors = []      # per-origin #4 level correction, applied at metric time
     origin_times = []      # parallel to frames — the shuffle null re-scores by origin window
     pr = None
     last_fit = None
@@ -1551,7 +1684,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             # per-region productivity (coordinate ascent) then full-history mu
             # (rate-balance) — both on TRAIN ONLY (no look-ahead); the mu
             # overwrite means the 50/50 blend applies to the shape params only
-            pr["K_region"] = fit_region_k(train, mc, pr)
+            pr["K_region"], pr["alpha_region"] = fit_region_k(train, mc, pr)
             mu_new = background_rate_full(train, mc, pr, mu_span_days=mu_span_days)
             # floor-pinning guard: the 0.05*lam_obs floor silently replaces the
             # balance when a short span can't form mu — surface it so the sweep
@@ -1600,6 +1733,9 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         lam_rec = {c: v for c, v in lam_rec.items() if c in keep_cells}
         lam_cl = {c: v for c, v in lam_cl.items() if c in keep_cells}
         frames.append((lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2))
+        # #4: the band factor from TRAIN only (no look-ahead) — stored per
+        # origin; the metric loops re-apply it via the module global
+        band_factors.append(set_band_factor(train, mstar, mc, b, t_now=t))
 
     if not frames:
         return {"ig_per_quake": None, "origins": 0, "n_target": 0}
@@ -1625,7 +1761,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         exactly in the model-minus-null difference, so this is exact."""
         ll_m = ll_bg = 0.0
         n_t = 0
-        for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2 in subset:
+        for fi, (lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2) in enumerate(subset):
+            _apply_band_factor(band_factors[fi])
             for c in set(lam_rec) | set(lam_cl):
                 rb, rmc, rc = cell_b_mc(c, b, b_region, mc_region, mc)
                 frac = p_ge(mstar, mc, rb, rc)
@@ -1676,7 +1813,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     n_fc2_total = 0.0
     per_origin2 = []                             # (n_observed, n_fc) at mstar2 — per-threshold phi
     s_pos = m_under = m_n = 0
-    for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2 in frames:
+    for fi, (lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2) in enumerate(frames):
+        _apply_band_factor(band_factors[fi])
         exp_m, exp_bg, exp_m2 = {}, {}, {}
         for c in set(lam_clim) | set(lam_rec) | set(lam_cl):
             rn = region_of(c[0], c[1])
@@ -1891,7 +2029,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
 
         def stack_rows(subset):
             rows = []
-            for lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2 in subset:
+            for fi, (lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2) in enumerate(subset):
+                _apply_band_factor(band_factors[fi])
                 exp = {}
                 for c in set(lam_clim) | set(lam_rec) | set(lam_cl):
                     rn = region_of(c[0], c[1])
@@ -1985,7 +2124,10 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             "bg_bandwidth_km": bw_km, "mstar2": mstar2 if mstar2 > 0 else None,
             "ig_shuffle_p": ig_shuffle_p, "shuffle_n": shuffle_n if shuffle_n > 0 else None,
             "n_breakdown": n_breakdown,
-            "mu_final": pr.get("mu"), "mu_at_floor": pr.get("mu_at_floor")}
+            "mu_final": pr.get("mu"), "mu_at_floor": pr.get("mu_at_floor"),
+            "band_factor": (band_factors[-1] if band_factors else None),
+            "band_factor_mean": (sum(band_factors) / len(band_factors)
+                                 if band_factors else None)}
 
 
 # --------------------------------------------------------------------------- #
@@ -2017,7 +2159,8 @@ def aftershock_watch(events, mc, b, params, b_region=None,
             integ = ((d_ago + horizon_days + c) ** q - (d_ago + c) ** q) / q
         rn = region_of(lat, lon)
         kr = (rn and (params.get("K_region") or {}).get(rn)) or K
-        n_aft = kr * math.exp(alpha * (mag - mc)) * integ
+        al = (rn and (params.get("alpha_region") or {}).get(rn)) or alpha
+        n_aft = kr * math.exp(al * (mag - mc)) * integ
         if dep is not None and dep >= DEEP_DEPTH_KM:
             n_aft *= DEEP_PRODUCTIVITY
         rb = (rn and (b_region or {}).get(rn)) or b
@@ -2044,7 +2187,7 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
     if pr is None:
         raise SystemExit("ETAS MLE failed — need more events")
     if "K_region" not in pr:
-        pr["K_region"] = fit_region_k(events, mc, pr)
+        pr["K_region"], pr["alpha_region"] = fit_region_k(events, mc, pr)
     # mu span: explicit arg wins; otherwise the value persisted in
     # calibration.json — so live and backtest measure with the same mu
     ms_span = mu_span_days if mu_span_days is not None else (
@@ -2064,6 +2207,10 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
     t_now = events[-1][1]
     b_region, mc_region = bspan_regions(events, t_now, b, mc, bs_span)
     CELL_PARAMS.clear()
+    # #4: the band-factor level correction, recomputed per serve cycle (same
+    # cadence as K_region/alpha_region) — the below-mc GR extrapolation then
+    # matches the deconvolved observed band rate
+    set_band_factor(events, mstar, mc, b, t_now=t_now)
     kern = kern or kernel_cache(events, cells, grid_deg)
     plates = load_plates()
     bearings = fault_bearings(events, plates) if plates else None
@@ -2201,7 +2348,18 @@ def main():
                          "coords) — a below-mc target must start after the sub-mc "
                          "backfill + MLE fit window (pre-backfill origins score "
                          "against incomplete observations)")
+    ap.add_argument("--region-alpha", action="store_true",
+                    help="enable the per-region ETAS alpha_r search (default off: the "
+                         "#3 gate showed it reduces held-out IG; K_region always fits)")
+    ap.add_argument("--band-factor", action="store_true",
+                    help="enable the deconvolved below-mc GR level correction "
+                         "(default off: it raises the raw N-test (z 11.3->9.05) but "
+                         "reduces held-out IG — #4 gate)")
     args = ap.parse_args()
+
+    global REGION_ALPHA, BAND_CORRECTION
+    REGION_ALPHA = args.region_alpha
+    BAND_CORRECTION = args.band_factor
 
     conn = sqlite3.connect(args.db)
     mc = args.mc or homogenized_mc(conn)
@@ -2316,6 +2474,10 @@ def main():
                   f"  (holdout map; live map fit on all pairs)")
         if bt.get("n_z_mean") is not None:
             print(f"  N-test  mean z / |z|>2 fraction  : {bt['n_z_mean']:+.3f} / {bt['n_fail_frac'] * 100:.1f}%")
+        if bt.get("band_factor") is not None:
+            print(f"  band factor (deconvolved level)  : {bt['band_factor']:.3f}"
+                  f"  mean {bt.get('band_factor_mean') or 0:.3f}"
+                  f"  (observed/implied M>={bt.get('mstar', 0):g} — #4 below-mc correction)")
         if bt.get("n_z_holdout_mean") is not None:
             print(f"  N-test  holdout z / fail fraction: {bt['n_z_holdout_mean']:+.3f}"
                   f" / {bt['n_fail_holdout_frac'] * 100:.1f}%")
@@ -2419,7 +2581,8 @@ def main():
              "n_z2_mean": bt.get("n_z2_mean"), "n_fail2_frac": bt.get("n_fail2_frac"),
              "n_fc_mean": bt.get("n_fc_mean"), "n_fc2_mean": bt.get("n_fc2_mean"),
              "n_target2": bt.get("n_target2"), "b_span_days": args.b_span,
-             "mu_final": bt.get("mu_final"), "mu_at_floor": bt.get("mu_at_floor")}), indent=2))
+             "mu_final": bt.get("mu_final"), "mu_at_floor": bt.get("mu_at_floor"),
+             "band_factor": bt.get("band_factor"), "band_factor_mean": bt.get("band_factor_mean")}), indent=2))
         print(f"  skill summary -> {skill_out.name}\n")
 
     if args.bw_sweep:
