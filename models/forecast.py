@@ -1562,10 +1562,14 @@ def fit_calibration_regions(pairs_region, n_bins=10, top_frac=0.005, top_bins=4,
 
 
 STACK_FEAT_NAMES = ("clim", "rec", "cl", "fault", "swarm")
+# Tier-A #3 opt-in cross-domain features (OFF by default — the gate decides)
+X_FEAT_NAMES = ("bpt", "strain")
+BPT_CAP_DAYS = 3650.0                         # renewal feature: 10-yr elapsed cap
 
 
 def stack_features(p_pois, clim, rec, cl, fault_dist,
-                   p_scale=STACK_P_SCALE, p_clip=STACK_P_CLIP, keep=None):
+                   p_scale=STACK_P_SCALE, p_clip=STACK_P_CLIP, keep=None,
+                   extra=(), bpt=None, strain_inv=None):
     """Feature vector for the ML stacking layer (logistic regression):
     [logit(clip(p_pois)), log10 rates at 3 scales, fault distance (0 = near
     boundary, 1 = far), swarm ratio]. All bounded so training stays sane.
@@ -1582,6 +1586,16 @@ def stack_features(p_pois, clim, rec, cl, fault_dist,
     one merely high in both, and the ratio is computed from the same
     (clim, rec) arguments both sites already pass (no extra inputs).
 
+    Tier-A #3 cross-domain features — OPT-IN via `extra`, shipped OFF (the
+    published weight vector must match the live feature vector; the gate
+    decides whether they ever publish):
+      "bpt"    — normalized time since the cell's last M>=mcg mainshock
+                 (raw days in, capped at BPT_CAP_DAYS; None = no recorded
+                 event -> the cap = max renewal hazard under a BPT-shaped
+                 time-dependence the background Poisson lacks)
+      "strain" — bounded log10 of the cell's GSRM second invariant
+                 (nanostrain/yr): tectonic loading as a static covariate
+
     TRAIN/SERVE CONTRACT: `clim` is the smoothed background ALONE at both
     sites — the live caller must pass lam_clim, not lam_bg_m (which already
     folds in w_rec*rec and would double-count the recent signal: once here,
@@ -1593,9 +1607,15 @@ def stack_features(p_pois, clim, rec, cl, fault_dist,
             "cl": math.log10(1.0 + cl * p_scale),
             "fault": min(fault_dist if fault_dist is not None else 9999.0, 500.0) / 500.0,
             "swarm": min(rec / (clim + 1e-6), 100.0) / 100.0}
+    if "bpt" in extra:
+        vals["bpt"] = min(max(bpt if bpt is not None else BPT_CAP_DAYS, 0.0),
+                          BPT_CAP_DAYS) / BPT_CAP_DAYS
+    if "strain" in extra:
+        vals["strain"] = min(math.log10(1.0 + max(strain_inv or 0.0, 0.0)), 3.0) / 3.0
     keep = set(keep) if keep else None
     return tuple(v for name, v in vals.items()
-                 if name == "logit" or keep is None or name in keep)
+                 if name == "logit" or name in extra
+                 or keep is None or name in keep)
 
 
 def _solve(A, b):
@@ -1689,7 +1709,7 @@ def apply_logit_stack(w, feats):
 def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_days=30.0,
              refit_days=90.0, bw_km=BG_BANDWIDTH_KM, mu_span_days=None, stack_keep=None,
              mstar2=0.0, b_span_days=None, shuffle_n=0, fine_grid=False, nbreakdown=False,
-             s_fix=None, bt_start_days=None):
+             s_fix=None, bt_start_days=None, x_features=()):
     """Walk-forward: at each origin, fit/refit background + triggering on the
     past, forecast the next horizon, score by Poisson LL (model vs smoothed
     background) and accumulate a reliability table.
@@ -1737,6 +1757,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
 
     # pass 1: per-origin background components + triggering rate + observed
     frames = []            # (lam_clim, lam_rec, lam_cl, observed, b_region, mc_region)
+    frame_bpts = []        # parallel: per-origin {cell: days since last M>=mc}
+                           # (x_features only; None entries keep indices aligned)
     band_factors = []      # per-origin #4 level correction, applied at metric time
     origin_times = []      # parallel to frames — the shuffle null re-scores by origin window
     pr = None
@@ -1816,6 +1838,18 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         lam_clim = {c: v for c, v in lam_clim.items() if c in keep_cells}
         lam_rec = {c: v for c, v in lam_rec.items() if c in keep_cells}
         lam_cl = {c: v for c, v in lam_cl.items() if c in keep_cells}
+        if x_features:
+            # per-cell elapsed time since the last M>=mcg event (later events
+            # overwrite earlier -> the map ends at the most recent). One pass
+            # over the train slice per origin; only when the opt-in features
+            # are on so the validated baseline stays bit-identical.
+            bpt_map = {}
+            for _, day, lat, lon, mag, _, _ in train:
+                if mag >= mc:
+                    bpt_map[cell_of(lat, lon, grid_deg)] = t - day
+            frame_bpts.append(bpt_map)
+        else:
+            frame_bpts.append(None)
         frames.append((lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, observed2))
         # #4: the band factor from TRAIN only (no look-ahead) — stored per
         # origin; the metric loops re-apply it via the module global
@@ -2127,10 +2161,15 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
                 for c, p_pois in exp.items():
                     y = 1 if observed.get(c, 0) > 0 else 0
                     fd = fault_dists.get(_fault_key(c)) if fault_dists else None
+                    bpt = (frame_bpts[fi].get(c) if (x_features and frame_bpts[fi]
+                                                     is not None) else None)
                     rows.append((y, stack_features(p_pois, lam_clim.get(c, 0.0),
                                                    lam_rec.get(c, 0.0),
                                                    lam_cl.get(c, 0.0), fd,
-                                                   keep=stack_keep),
+                                                   keep=stack_keep, extra=x_features,
+                                                   bpt=bpt,
+                                                   strain_inv=((strain_cells or {}).get(_fault_key(c))
+                                                               if "strain" in x_features else None)),
                                  region_of(c[0], c[1])))
             return rows
 
@@ -2209,6 +2248,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             "n_target2": n_target2 if mstar2 > 0 else None,
             "b_span_days": b_span_days,
             "stack_keep": list(stack_keep) if stack_keep else None,
+            "x_features": list(x_features) if x_features else None,
             "bg_bandwidth_km": bw_km, "mstar2": mstar2 if mstar2 > 0 else None,
             "ig_shuffle_p": ig_shuffle_p, "shuffle_n": shuffle_n if shuffle_n > 0 else None,
             "n_breakdown": n_breakdown,
@@ -2316,9 +2356,10 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
     w_rec = RECENT_BG_WEIGHT if w_rec is None else w_rec
     bg_window = [e for e in events if e[1] >= t_now - BG_WINDOW_DAYS]
     live_bw = (cal or {}).get("bg_bandwidth_km") if isinstance(cal, dict) else None
+    strain_cells = load_strain_cells()
     lam_clim = smoothed_background(bg_window, cells, pr["mu"], bw_km=live_bw or BG_BANDWIDTH_KM,
                                    kern=kern,
-                                   fault_dists=fault_dists, strain_cells=load_strain_cells())
+                                   fault_dists=fault_dists, strain_cells=strain_cells)
     i0 = len(events)
     while i0 > 0 and events[i0 - 1][1] >= t_now - RECENT_BG_DAYS:
         i0 -= 1
@@ -2340,6 +2381,15 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
     for c, v in lam_rec.items():
         lam_bg_m[c] = lam_bg_m.get(c, 0.0) + w_rec * v
     lam_cl_s = {c: s_w * v for c, v in lam_cl.items()}
+    # Tier-A #3 cross-domain stack features — opt-in via the PUBLISHED
+    # calibration artifact (cal["x_features"]); never active in code alone.
+    x_feats = tuple(cal.get("x_features") or ()) if isinstance(cal, dict) else ()
+    bpt_live = None
+    if x_feats:
+        bpt_live = {}
+        for _, day, lat, lon, mag, _, _ in events:
+            if mag >= mc:
+                bpt_live[cell_of(lat, lon, grid_deg)] = t_now - day
     # horizon the calibration map was FIT at — non-reference horizons must be
     # rescaled through it (exact Poisson transform), not mapped raw
     h_ref = cal.get("horizon_days") if isinstance(cal, dict) else None
@@ -2355,7 +2405,11 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
             # which would double-count the recent signal (once here, once in
             # the `rec` feature) and skew inference vs the trained weights
             feats = stack_features(p, lam_clim.get(c, 0.0), lam_rec.get(c, 0.0),
-                                   lam_cl.get(c, 0.0), fd, keep=live_keep)
+                                   lam_cl.get(c, 0.0), fd, keep=live_keep,
+                                   extra=x_feats,
+                                   bpt=(bpt_live.get(c) if bpt_live else None),
+                                   strain_inv=((strain_cells or {}).get(_fault_key(c))
+                                               if "strain" in x_feats else None))
             p_ml = apply_logit_stack(stack_w, feats) if stack_w else None
             rn = region_of(c[0], c[1])
             if h_ref and abs(h - h_ref) > 1e-9:
@@ -2435,6 +2489,10 @@ def main():
     ap.add_argument("--stack-keep", default="", metavar="NAMES",
                     help="comma list of stack features to keep, e.g. clim,fault"
                          " (default: all of clim,rec,cl,fault)")
+    ap.add_argument("--x-features", default="", metavar="NAMES",
+                    help="opt-in cross-domain stack features (Tier-A #3), e.g."
+                         " bpt,strain — OFF by default; a candidate set only"
+                         " publishes after the gate (held-out IG) passes")
     ap.add_argument("--mu-span", type=float, default=None, metavar="DAYS",
                     help="restrict the background rate-balance span to the last N days "
                          "(ablation probe for the N-test hotness: 1095 = 3-yr)")
@@ -2565,7 +2623,9 @@ def main():
                       bw_km=args.bg_bandwidth or BG_BANDWIDTH_KM,
                       shuffle_n=args.shuffle_null, fine_grid=args.fine_grid,
                       nbreakdown=args.nbreakdown, s_fix=args.s_fix,
-                      bt_start_days=bt_start_days)
+                      bt_start_days=bt_start_days,
+                      x_features=tuple(n.strip() for n in args.x_features.split(",")
+                                       if n.strip()))
         print(f"\n== backtest ({bt['origins']} origins, {bt['n_target']} target events"
               + (f", mu-span {args.mu_span:g}d" if args.mu_span else "")
               + (f", step {args.step_days:g}d" if args.step_days != 30.0 else "")

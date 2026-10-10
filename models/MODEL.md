@@ -225,6 +225,36 @@ cancel or enter both sides identically, so the calibration gate does not
 apply; the discipline that DOES apply is the phrasing discipline (no
 countdown-to-strike anywhere).
 
+## Tier A (2026-10-10): speed + early-onset visibility
+
+1. **M5+ fast path (#1).** `ingest/fastpath.py` + a 1-min systemd timer: the
+   USGS 4.5-day summary feed is checked for NEW M≥5 events; on detection it
+   runs `run_all.py --snapshot-only` (seismic poll → decluster → snapshot,
+   ~2-3 min) instead of waiting for the 15-min cycle. Reaction to a new big
+   event: ~25 min → ~2-4 min (USGS's own feed latency excluded). Shared run
+   lock (flock: main cycle blocking, fast path non-blocking) + a 10-min
+   cooldown keep swarm storms from stampeding the box. Detection is NOT
+   prediction — the snapshot merely folds the event into the ETAS rate
+   immediately.
+2. **Swarm-initiation watch (#2).** `swarm_watch()` in run_all, surfaced as
+   `snapshot["swarm_watch"]` + a dashboard card: per 1-deg cell, the M2.5+
+   count in the last 6h vs the cell's own 5-yr Jeffreys-smoothed Poisson
+   baseline; flags z ≥ 3 AND n ≥ 4. DISPLAY-ONLY — it never touches forecast
+   probabilities (governance). It watches the small-event stratum where
+   sequences begin; foreshock productivity is modest, so most flags stay
+   quiet. Attention, not prediction.
+3. **Cross-domain stack features (#3) — built, gated, OFF.** Two opt-in
+   stack features behind `--x-features bpt,strain`: `bpt` (normalized days
+   since the cell's last M≥mcg mainshock — BPT-shaped renewal signal the
+   Poisson background lacks; None → max) and `strain` (bounded log10 GSRM
+   second invariant — static tectonic loading). The live path activates them
+   ONLY from the published artifact (`cal["x_features"]`), so the validated
+   state is bit-identical with the flag off (test-pinned). The gate (base vs
+   x, identical flags/origins, `--out` scratch artifacts, ig_final_test
+   comparison) runs detached on the box; a candidate publishes only if
+   held-out IG improves — the v6.2 discipline (mechanically-plausible
+   features that cut IG are rejected).
+
 ### Tier 2 — decision utility: can anyone act on it? (NOTHING EXISTS)
 
 - **No threshold→action layer.** A probability number must change a decision
