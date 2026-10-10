@@ -2323,11 +2323,12 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
     while i0 > 0 and events[i0 - 1][1] >= t_now - RECENT_BG_DAYS:
         i0 -= 1
     lam_rec = recent_bg(events, i0, len(events), cells, pr["mu"], kern=kern, t_now=t_now)
-    # integral_horizons: the requested horizons plus the 1-day point (the
-    # "how soon" split — share of each horizon's mass expected in the first
-    # 24h under the fitted Omori decay, a display diagnostic that never
-    # touches the published probabilities)
-    integ_hs = sorted(set(list(horizons) + [1.0]))
+    # integral_horizons: every integer day up to the widest horizon (the
+    # "how soon" split — per-day shares of each horizon's mass under the
+    # fitted Omori decay, a display diagnostic that never touches the
+    # published probabilities) plus the horizons themselves
+    max_h = max(horizons)
+    integ_hs = sorted(set([float(d) for d in range(1, int(max_h) + 1)] + list(horizons)))
     lam_cl, cl_integ = cluster_rate(events, cells, t_now, pr, mc, kern=kern,
                                     bearings=bearings, integral_horizons=integ_hs)
     b_anom = b_anomaly(events, i0, len(events), grid_deg, t_now, b_region, mc_region, b, mc)
@@ -2367,18 +2368,29 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
                               "mmed": (round(median_max_mag(lam_bg_m.get(c, 0.0) + lam_cl_s.get(c, 0.0),
                                                             mc, b, h, region_corner(rn)), 2) or None)})
             if h > 1.0:
-                # timing diagnostic (display-only): share of this horizon's
-                # expected counts falling in the FIRST 24h. Background is
-                # flat (uniform share 1/h); the trigger mass decays per
-                # Omori, so swarm cells front-load. The GR frac and any
-                # scalar weight cancel or enter both sides identically —
-                # this ratio never alters the published probability.
+                # timing diagnostics (display-only): share of this horizon's
+                # expected counts falling in the FIRST 24h (`p24`) and the
+                # per-day shares (`hazard_days`) the dashboard renders as a
+                # daily hazard bar. Background is flat (uniform share 1/h);
+                # the trigger mass decays per Omori, so swarm cells front-load.
+                # The GR frac and any scalar weight cancel or enter both sides
+                # identically — this ratio never alters the published prob.
                 i1 = s_w * cl_integ.get(1.0, {}).get(c, 0.0)
                 ih = s_w * cl_integ.get(h, {}).get(c, 0.0)
                 bg = lam_bg_m.get(c, 0.0)
                 tot = bg * h + ih
-                cells_out[-1]["p24"] = (round(min(1.0, max(0.0, (bg + i1) / tot)), 4)
-                                        if tot > 0 else None)
+                if tot > 0:
+                    p24 = round(min(1.0, max(0.0, (bg + i1) / tot)), 4)
+                    prev, shares = 0.0, []
+                    for d_ in range(1, int(h) + 1):
+                        cur = s_w * cl_integ.get(float(d_), {}).get(c, 0.0)
+                        # mass in (d_-1, d_]: background day + Omori increment
+                        shares.append(round(min(1.0, max(0.0, (bg + cur - prev) / tot)), 3))
+                        prev = cur
+                else:
+                    p24, shares = None, None
+                cells_out[-1]["p24"] = p24
+                cells_out[-1]["hazard_days"] = shares
             else:
                 cells_out[-1]["p24"] = None
         out[h] = cells_out
