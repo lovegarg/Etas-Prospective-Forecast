@@ -209,6 +209,22 @@ Today: strong tier-1 scaffolding, nothing in tier 2, partial tier 3.
 - Formal CSEP-consistent L/CL-test reporting (the Poisson logL exists; the
   presentation does not).
 
+**v6.3 — timing diagnostics (2026-10-10, display-only; NOT a recalibration):**
+the snapshot's top cells now carry `p24` — the share of the horizon's
+probability mass expected in the FIRST 24h, computed from the exact forward
+Omori integral of the same fitted trigger rate (`cluster_rate` with
+`integral_horizons`; `omori_forward_mass` is the one source of truth, also
+refactored into `aftershock_watch`). The dashboard shows a live
+**window countdown** ("7-day window closes in 6d 23h — then this snapshot
+joins the verified record") and a per-cell chip ("~62% in next 24h" when the
+cell front-loads ≥1.5× the even split 1/hd; "roughly even" otherwise), each
+tooltipped as a timing tendency, never a strike time — occurrence time is
+not deterministic. No published probability changes: `p24` is a ratio of
+expected counts under the model's own decay, the GR frac and scalar weights
+cancel or enter both sides identically, so the calibration gate does not
+apply; the discipline that DOES apply is the phrasing discipline (no
+countdown-to-strike anywhere).
+
 ### Tier 2 — decision utility: can anyone act on it? (NOTHING EXISTS)
 
 - **No threshold→action layer.** A probability number must change a decision

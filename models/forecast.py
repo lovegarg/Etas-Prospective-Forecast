@@ -1088,16 +1088,34 @@ def recent_bg(events, i0, i1, cells, rate, kern=None, bw_km=RECENT_BG_KM,
     return {c: rate * wc / total for c, wc in w.items()}
 
 
+def omori_forward_mass(age, T, q):
+    """Exact Omori forward integral ∫_0^T (u + age)^(-p) du, q = 1 - p — the
+    same math as aftershock_watch's horizon integration; one source of truth
+    for 'how soon inside the horizon' mass splits."""
+    if T <= 0.0 or age <= 0.0:
+        return 0.0
+    if abs(q) < 1e-9:
+        return math.log((age + T) / age)
+    return ((age + T) ** q - age ** q) / q
+
+
 def cluster_rate(events, cells, t_now, params, mc,
                  window_days=TRIG_WINDOW_DAYS, bw_km=CLUSTER_BANDWIDTH_KM,
-                 kern=None, bearings=None):
+                 kern=None, bearings=None, integral_horizons=None):
     """ETAS triggering rate/day per cell at t_now: each recent event contributes
     K*exp(alpha*(m-mc))*(t_now-t+c)^-p, spread by a Gaussian kernel —
     anisotropic (elongated along the nearest plate-boundary strike) when a
-    bearing is known, and halved for deep (slab) mainshocks."""
+    bearing is known, and halved for deep (slab) mainshocks.
+    `integral_horizons`: optional list of T (days). When given, ALSO returns
+    per cell the exact forward-integrated trigger mass over [t_now, t_now+T]
+    (the same decaying rate integrated — omori_forward_mass), so a horizon's
+    probability mass can be split into how-soon shares. Returns
+    (rate, {T: {cell: mass}}) in that case, plain rate otherwise."""
     K, alpha, c, p = params["K"], params["alpha"], params["c"], params["p"]
     k_region = params.get("K_region") or {}
     a_region = params.get("alpha_region") or {}
+    q = 1.0 - p
+    integ = {T: {} for T in integral_horizons} if integral_horizons else None
     two_h2 = 2.0 * bw_km * bw_km
     reach = 3.0 * bw_km / DEG_KM
     cell_list = list(cells)
@@ -1113,8 +1131,14 @@ def cluster_rate(events, cells, t_now, params, mc,
         kr = (k_region.get(region_of(lat, lon)) if k_region else None) or K
         al = (a_region.get(region_of(lat, lon)) if a_region else None) or alpha
         g = kr * math.exp(al * (mag - mc)) * (t_now - day + c) ** (-p)
+        raw = kr * math.exp(al * (mag - mc))          # productivity without the
+                                                      # age factor — the integ
+                                                      # horizon uses its own
+        fvals = ([omori_forward_mass(t_now - day + c, T, q)
+                  for T in integral_horizons] if integ else None)
         if dep is not None and dep >= DEEP_DEPTH_KM:
             g *= DEEP_PRODUCTIVITY
+            raw *= DEEP_PRODUCTIVITY
         if g <= 0:
             continue
         near, zw = [], 0.0
@@ -1158,9 +1182,16 @@ def cluster_rate(events, cells, t_now, params, mc,
                 zw += wgt
         if zw <= 0:
             continue
+        if integ:
+            for T, fv in zip(integral_horizons, fvals):
+                d = integ[T]
+                for cell, wgt in near:
+                    d[cell] = d.get(cell, 0.0) + raw * fv * wgt / zw
         for cell, wgt in near:
             rate[cell] = rate.get(cell, 0.0) + g * wgt / zw
-    return rate
+    if not integ:
+        return rate
+    return rate, integ
 
 
 def expected_counts(lam_bg, lam_cl, b, mstar, mc, horizon_days,
@@ -2211,10 +2242,7 @@ def aftershock_watch(events, mc, b, params, b_region=None,
         # integrate the decaying trigger rate over the NEXT horizon days
         # (i.e. [d_ago, d_ago+horizon] since the mainshock) — not [0, horizon],
         # which would ignore Omori decay for sequences already in progress.
-        if abs(q) < 1e-9:
-            integ = math.log((d_ago + horizon_days + c) / (d_ago + c))
-        else:
-            integ = ((d_ago + horizon_days + c) ** q - (d_ago + c) ** q) / q
+        integ = omori_forward_mass(d_ago + c, horizon_days, q)
         rn = region_of(lat, lon)
         kr = (rn and (params.get("K_region") or {}).get(rn)) or K
         al = (rn and (params.get("alpha_region") or {}).get(rn)) or alpha
@@ -2295,10 +2323,18 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
     while i0 > 0 and events[i0 - 1][1] >= t_now - RECENT_BG_DAYS:
         i0 -= 1
     lam_rec = recent_bg(events, i0, len(events), cells, pr["mu"], kern=kern, t_now=t_now)
-    lam_cl = cluster_rate(events, cells, t_now, pr, mc, kern=kern, bearings=bearings)
+    # integral_horizons: the requested horizons plus the 1-day point (the
+    # "how soon" split — share of each horizon's mass expected in the first
+    # 24h under the fitted Omori decay, a display diagnostic that never
+    # touches the published probabilities)
+    integ_hs = sorted(set(list(horizons) + [1.0]))
+    lam_cl, cl_integ = cluster_rate(events, cells, t_now, pr, mc, kern=kern,
+                                    bearings=bearings, integral_horizons=integ_hs)
     b_anom = b_anomaly(events, i0, len(events), grid_deg, t_now, b_region, mc_region, b, mc)
     if b_anom:
         lam_cl = {c: v * b_anom.get(c, 1.0) for c, v in lam_cl.items()}
+        cl_integ = {T: {c: v * b_anom.get(c, 1.0) for c, v in d.items()}
+                    for T, d in cl_integ.items()}
     lam_bg_m = dict(lam_clim)
     for c, v in lam_rec.items():
         lam_bg_m[c] = lam_bg_m.get(c, 0.0) + w_rec * v
@@ -2330,6 +2366,21 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
                               "prob_ml": round(p_ml, 6) if p_ml is not None else None,
                               "mmed": (round(median_max_mag(lam_bg_m.get(c, 0.0) + lam_cl_s.get(c, 0.0),
                                                             mc, b, h, region_corner(rn)), 2) or None)})
+            if h > 1.0:
+                # timing diagnostic (display-only): share of this horizon's
+                # expected counts falling in the FIRST 24h. Background is
+                # flat (uniform share 1/h); the trigger mass decays per
+                # Omori, so swarm cells front-load. The GR frac and any
+                # scalar weight cancel or enter both sides identically —
+                # this ratio never alters the published probability.
+                i1 = s_w * cl_integ.get(1.0, {}).get(c, 0.0)
+                ih = s_w * cl_integ.get(h, {}).get(c, 0.0)
+                bg = lam_bg_m.get(c, 0.0)
+                tot = bg * h + ih
+                cells_out[-1]["p24"] = (round(min(1.0, max(0.0, (bg + i1) / tot)), 4)
+                                        if tot > 0 else None)
+            else:
+                cells_out[-1]["p24"] = None
         out[h] = cells_out
     return pr, out
 
