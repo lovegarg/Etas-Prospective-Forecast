@@ -255,6 +255,31 @@ countdown-to-strike anywhere).
    held-out IG improves — the v6.2 discipline (mechanically-plausible
    features that cut IG are rejected).
 
+## Tier B (2026-10-10): SPOF reduction + the public record
+
+1. **EMSC failover feed (#6).** When the USGS poll fails OR serves nothing,
+   the cycle falls back to EMSC's FDSN endpoint (`seismic.poll_emsc`,
+   `format=json` adapted to the USGS schema: magtype/flynn_region/evtype
+   mapping, 'ke'-only, negative depths flipped, ISO-time parsing tolerant of
+   `.0Z` fractional seconds). EMSC is a FAILOVER, not a parallel primary —
+   parallel feeds would double-count quakes both networks report and corrupt
+   the rate inference; the near-dup check (±0.5°, ±60s) plus `EMSC:`-prefixed
+   ids keep the feeds from colliding even across a USGS recovery. Per-feed
+   health (ok/source/age-min) is persisted to `ingest_state`, surfaced as
+   `snapshot["feed_health"]`, and displayed in the dashboard header.
+2. **Public prospective record (#4).** `/v1/quakes` now carries `record`:
+   every archived top-cell prediction whose window has CLOSED, scored exactly
+   as published — one snapshot per cell per UTC-hour (the 15-min cadence
+   re-publishes each window ~672x; hourly subsampling keeps samples
+   ~independent), SEGMENTED BY TARGET ERA (the archive spans M≥6.0/5.6/5.1
+   and the current M≥4.5 eras — a Brier over the mix would be
+   apples-to-oranges). Headline: n, hits, hit rate, Brier, reliability bins,
+   span. The current M≥4.5 era's first windows resolve 2026-10-14 — the
+   record shows the accrual honestly ("first_resolves") instead of silently
+   presenting an older era. Dashboard: a record strip atop the skill panel.
+3. **Not code:** CSEP submission + peer-reviewed methods paper (#5) are the
+   remaining Tier-B items — process work, not implementation.
+
 ### Tier 2 — decision utility: can anyone act on it? (NOTHING EXISTS)
 
 - **No threshold→action layer.** A probability number must change a decision
