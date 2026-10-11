@@ -447,12 +447,19 @@ def set_band_factor(events, mstar, mc, b, t_now=None, modern_cutoff=None,
 
 
 def b_anomaly(events, i0, i1, grid_deg, t_now, b_region, mc_region, b_global, mc_global,
-              window_days=B_ANOMALY_WINDOW_DAYS, min_n=B_ANOMALY_MIN_N):
+              window_days=B_ANOMALY_WINDOW_DAYS, min_n=B_ANOMALY_MIN_N, homog=False):
     """Foreshock covariate: per-cell ETAS-term multiplier from the b-value
     anomaly. Local b (Aki MLE) over the recent window in each cell vs its
     regional b — b falls before mainshocks (a documented precursor), so cells
     with a significant drop get up to 1+B_ANOMALY_BOOST on the clustering
-    rate. Cells with fewer than `min_n` recent events stay at 1.0."""
+    rate. Cells with fewer than `min_n` recent events stay at 1.0.
+
+    homog (--b-anom-homog): the local fit runs on Mw-homogenized
+    moment-tensor magnitudes ONLY. The default path fits raw mixed scales in
+    the cell window — a saturating mb cluster can fake a b-drop and boost
+    the clustering rate spuriously (the mixed-magnitude artifact of
+    DATA_QUALITY.md, live in miniature). Cells without enough moment events
+    stay at 1.0: no boost beats a false boost."""
     out = {}
     t0 = t_now - window_days
     cell_ev = {}
@@ -461,12 +468,19 @@ def b_anomaly(events, i0, i1, grid_deg, t_now, b_region, mc_region, b_global, mc
         if ev[1] < t0:
             continue
         c = cell_of(ev[2], ev[3], grid_deg)
-        cell_ev.setdefault(c, []).append(ev[4])
-    for c, mags in cell_ev.items():
-        if len(mags) < min_n:
+        if homog:
+            cell_ev.setdefault(c, []).append((to_mw(ev[4], ev[5]), ev[5]))
+        else:
+            cell_ev.setdefault(c, []).append(ev[4])
+    for c, vals in cell_ev.items():
+        if len(vals) < min_n:
             continue
         rb, _, _ = cell_b_mc(c, b_global, b_region or {}, mc_region or {}, mc_global)
-        lb = fit_b(mags, None, min_n=min_n)
+        if homog:
+            mom = [m for m, t in vals if t in MOMENT_TYPES]
+            lb = fit_b(mom, None, min_n=min_n) if len(mom) >= min_n else None
+        else:
+            lb = fit_b(vals, None, min_n=min_n)
         if lb is None:
             continue
         drop = rb - lb
@@ -1709,7 +1723,7 @@ def apply_logit_stack(w, feats):
 def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_days=30.0,
              refit_days=90.0, bw_km=BG_BANDWIDTH_KM, mu_span_days=None, stack_keep=None,
              mstar2=0.0, b_span_days=None, shuffle_n=0, fine_grid=False, nbreakdown=False,
-             s_fix=None, bt_start_days=None, x_features=()):
+             s_fix=None, bt_start_days=None, x_features=(), b_anom_homog=False):
     """Walk-forward: at each origin, fit/refit background + triggering on the
     past, forecast the next horizon, score by Poisson LL (model vs smoothed
     background) and accumulate a reliability table.
@@ -1813,7 +1827,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         lam_cl = cluster_rate(train, cells, t, pr, mc, kern=kern, bearings=bearings)
         # foreshock covariate: boost the clustering rate in cells whose recent
         # local b has dropped well below the regional b (b falls before mains)
-        b_anom = b_anomaly(events, r_idx, idx, grid_deg, t, b_region, mc_region, b, mc)
+        b_anom = b_anomaly(events, r_idx, idx, grid_deg, t, b_region, mc_region, b, mc,
+                           homog=b_anom_homog)
         if b_anom:
             lam_cl = {c: v * b_anom.get(c, 1.0) for c, v in lam_cl.items()}
         observed, observed2 = {}, {}
@@ -2249,6 +2264,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             "b_span_days": b_span_days,
             "stack_keep": list(stack_keep) if stack_keep else None,
             "x_features": list(x_features) if x_features else None,
+            "b_anom_homog": bool(b_anom_homog),
             "bg_bandwidth_km": bw_km, "mstar2": mstar2 if mstar2 > 0 else None,
             "ig_shuffle_p": ig_shuffle_p, "shuffle_n": shuffle_n if shuffle_n > 0 else None,
             "n_breakdown": n_breakdown,
@@ -2372,7 +2388,12 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
     integ_hs = sorted(set([float(d) for d in range(1, int(max_h) + 1)] + list(horizons)))
     lam_cl, cl_integ = cluster_rate(events, cells, t_now, pr, mc, kern=kern,
                                     bearings=bearings, integral_horizons=integ_hs)
-    b_anom = b_anomaly(events, i0, len(events), grid_deg, t_now, b_region, mc_region, b, mc)
+    # foreshock covariate homogenization — opt-in via the PUBLISHED artifact
+    # (cal["b_anom_homog"]), never active in code alone (same pattern as
+    # cal["x_features"])
+    b_anom = b_anomaly(events, i0, len(events), grid_deg, t_now, b_region, mc_region, b, mc,
+                       homog=bool((cal or {}).get("b_anom_homog")
+                                  if isinstance(cal, dict) else False))
     if b_anom:
         lam_cl = {c: v * b_anom.get(c, 1.0) for c, v in lam_cl.items()}
         cl_integ = {T: {c: v * b_anom.get(c, 1.0) for c, v in d.items()}
@@ -2493,6 +2514,11 @@ def main():
                     help="opt-in cross-domain stack features (Tier-A #3), e.g."
                          " bpt,strain — OFF by default; a candidate set only"
                          " publishes after the gate (held-out IG) passes")
+    ap.add_argument("--b-anom-homog", action="store_true",
+                    help="foreshock b-anomaly covariate fits its local b on"
+                         " Mw-homogenized moment-tensor magnitudes only (the"
+                         " mixed-scale window can fake a b-drop) — OFF by"
+                         " default; publishes only after the gate passes")
     ap.add_argument("--mu-span", type=float, default=None, metavar="DAYS",
                     help="restrict the background rate-balance span to the last N days "
                          "(ablation probe for the N-test hotness: 1095 = 3-yr)")
@@ -2625,7 +2651,8 @@ def main():
                       nbreakdown=args.nbreakdown, s_fix=args.s_fix,
                       bt_start_days=bt_start_days,
                       x_features=tuple(n.strip() for n in args.x_features.split(",")
-                                       if n.strip()))
+                                       if n.strip()),
+                      b_anom_homog=args.b_anom_homog)
         print(f"\n== backtest ({bt['origins']} origins, {bt['n_target']} target events"
               + (f", mu-span {args.mu_span:g}d" if args.mu_span else "")
               + (f", step {args.step_days:g}d" if args.step_days != 30.0 else "")
@@ -2739,6 +2766,7 @@ def main():
                  "mu_span_days": args.mu_span,
                  "stack_keep": list(bt.get("stack_keep") or []),
                  "stack_weights": bt.get("stack_weights"),
+                 "b_anom_homog": bool(args.b_anom_homog),
                  "bg_bandwidth_km": bt.get("bg_bandwidth_km"),
                  "map": [[round(x, 6), round(y, 6)] for x, y, *_ in bt["calibration"]],
                  "regions": {r: [[round(x, 6), round(y, 6)] for x, y, *_ in m]

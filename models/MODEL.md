@@ -429,6 +429,52 @@ rule doesn't beat "always prepare", that is reported, not hidden.
 - **Model mismatch guard**: `apply_logit_stack` truncates loudly (never
   crashes the snapshot) when the artifact and code disagree.
 
+## Record review cadence (pre-registered 2026-10-11, first review 2026-10-14)
+
+The public record (`/v1/quakes` → `record`) starts resolving for the M≥4.5
+era on 2026-10-14 — the first archived top-cell windows close. This cadence
+is committed BEFORE any of those resolutions exist, so no rule below was
+chosen with knowledge of the outcomes. Pre-registering is the point:
+post-hoc review rules are how self-deception happens.
+
+**Cadence:** weekly, every Tuesday (first: 2026-10-14), ~15 minutes. Pull
+`record` + `forecast_history` and check the four triggers. Every check is a
+READ — nothing in the model or the published artifacts changes without the
+full recalibration policy above (gate → version tag → record → deploy).
+
+**Pre-registered triggers (and only these trigger action):**
+
+1. **Reliability breakdown** — any reliability bin with n ≥ 30 whose
+   observed hit rate exceeds 2× its mean predicted probability (or falls
+   below ½ of it) for TWO consecutive weekly reviews → run a recalibration
+   gate; publish only if held-out IG improves. One week alone = watch, not
+   act (n is small; noise dominates single weeks).
+2. **Brier drift** — the record's 28-day rolling Brier degrades > 20%
+   relative to the backtest's final-test Brier for two consecutive weeks →
+   investigate data first (feed mix, magtype drift — see the EMSC offset
+   report), then consider a recalibration gate.
+3. **Hit-rate sanity** — overall hit rate stays within the backtest's
+   implied range (top cells at M≥4.5: ~6-8% of resolved windows hit).
+   Outside 2× that band for two weeks → investigate before believing it.
+4. **Coverage honesty** — resolved-sample counts keep accruing in every
+   region the dashboard's coverage flag marks verifiable. A region whose
+   count freezes while its windows resolve → feed/investigate.
+
+**Never:** judge the model on any single week; add/remove triggers after
+seeing outcomes; act on the record's early weeks as if n were large
+(≈1200 resolved samples is ~25 hit/no-hit events — months before tight
+confidence). The record accrues calendar time; its value is that it cannot
+be re-run, not that it converges fast.
+
+**What each review produces:** a dated one-line entry in this section
+(metrics + trigger status + action or "no trigger"), so drift across weeks
+is visible in one place. Entries below, newest last:
+
+- 2026-10-14 (planned): first review — expect n_resolved ≈ 1.2k M4.5-era
+  samples accruing from Oct 14 onward; all four triggers expected to read
+  "insufficient n" in early weeks.
+
+
 ## What works, what doesn't
 
 **Works (verified):**
