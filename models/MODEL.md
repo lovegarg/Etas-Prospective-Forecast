@@ -243,17 +243,31 @@ countdown-to-strike anywhere).
    probabilities (governance). It watches the small-event stratum where
    sequences begin; foreshock productivity is modest, so most flags stay
    quiet. Attention, not prediction.
-3. **Cross-domain stack features (#3) — built, gated, OFF.** Two opt-in
-   stack features behind `--x-features bpt,strain`: `bpt` (normalized days
-   since the cell's last M≥mcg mainshock — BPT-shaped renewal signal the
-   Poisson background lacks; None → max) and `strain` (bounded log10 GSRM
-   second invariant — static tectonic loading). The live path activates them
-   ONLY from the published artifact (`cal["x_features"]`), so the validated
-   state is bit-identical with the flag off (test-pinned). The gate (base vs
-   x, identical flags/origins, `--out` scratch artifacts, ig_final_test
-   comparison) runs detached on the box; a candidate publishes only if
-   held-out IG improves — the v6.2 discipline (mechanically-plausible
-   features that cut IG are rejected).
+3. **Cross-domain stack features (#3) — built, gated, REJECTED (2026-10-11).**
+   Two opt-in stack features behind `--x-features bpt,strain`: `bpt`
+   (normalized days since the cell's last M≥mcg mainshock — BPT-shaped
+   renewal signal the Poisson background lacks; None → max) and `strain`
+   (bounded log10 GSRM second invariant — static tectonic loading). The live
+   path activates them ONLY from the published artifact
+   (`cal["x_features"]`), so the validated state is bit-identical with the
+   flag off (test-pinned). GATE RESULT (validated config:
+   `--bt-start-year 2013 --b-span 99999 --mstar2 5.5 --shuffle-null 20`,
+   167 origins): base `ig_final_test` = +0.10517 — reproducing the published
+   0.10512 (DB grew by 189 events since Oct 8; the artifact stays current) —
+   and the x run **bit-identical**: +0.10517379279921128. The sweep's extra
+   bpt/strain weights (-1.79, +0.72) reshuffle the other stack weights but
+   contribute exactly nothing on the untouched final third. VERDICT: REJECT
+   — `x_features` stays out of the published `calibration.json`; flags OFF
+   in production. Same lesson as the #3/#4 region gate: physically plausible
+   ≠ measurably skillful at this data volume. Code stays opt-in for
+   re-gating as the catalog grows.
+   Gate-ops lesson (2026-10-11): a gate script must reproduce the validated
+   config verbatim — the first attempt silently dropped `--bt-start-year
+   2013`, origins spanned 1964→now (752, incomplete pre-2013 M4.5 catalog),
+   and base IG read exactly 0.0. The base run matching the published
+   artifact is the correctness check that catches this. Also: `--out` dirs
+   are now mkdir'd before the final artifact write (a typo'd path used to
+   waste the whole run at the last step).
 
 ## Tier B (2026-10-10): SPOF reduction + the public record
 
