@@ -2725,6 +2725,10 @@ def main():
             print(f"    {lb:.2f}-{hi:.2f}  {n:7d}  {obs:9.3f}")
         print()
 
+        if args.out:
+            # the whole run is wasted if the final write fails on a missing
+            # dir (this bit us once — 4h of compute lost to a typo'd path)
+            Path(args.out).mkdir(parents=True, exist_ok=True)
         if bt.get("calibration"):
             cal_out = Path(args.out) / CAL_FILE.name if args.out else CAL_FILE
             atomic_write_text(cal_out, json.dumps(
