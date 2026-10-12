@@ -269,6 +269,26 @@ countdown-to-strike anywhere).
    are now mkdir'd before the final artifact write (a typo'd path used to
    waste the whole run at the last step).
 
+### Phase 2 — b-anomaly homogenization: built, gated, REJECTED (2026-10-11)
+
+The foreshock covariate's per-cell local b fit ran on RAW mixed magnitudes
+(the one place the MOMENT_TYPES discipline didn't reach — a saturating-mb
+window can distort the local-vs-regional b comparison in either direction).
+The homogenized variant (`--b-anom-homog`: Mw moment-type magnitudes only;
+cells lacking enough moment events get no boost; live activation only via
+`cal["b_anom_homog"]`) went through the gate on the validated config (167
+origins; base again reproduced the artifact at +0.10518):
+
+- base `ig_final_test` = +0.10518, x = +0.10516, delta = **−0.00003**
+- N-test identical (`n_fail_frac_od` 0.0299 both)
+- VERDICT: **REJECT** — the raw mixed-scale fit stays the validated state;
+  the flag remains OFF and unpublished. The mixed-scale concern is real in
+  principle but immaterial in measured effect: within-cell 90-day windows
+  rarely mix scales enough to move the boost. DATA_QUALITY.md's mixed-
+  magnitude artifact is fully retired: every fit that feeds the published
+  model is now verified to run on one scale discipline, and the one
+  exception was tested and measured as noise.
+
 ## Tier B (2026-10-10): SPOF reduction + the public record
 
 1. **EMSC failover feed (#6).** When the USGS poll fails OR serves nothing,
