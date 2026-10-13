@@ -448,6 +448,16 @@ rule doesn't beat "always prepare", that is reported, not hidden.
   previous version tag + restart `quakes-api.service`.
 - **Model mismatch guard**: `apply_logit_stack` truncates loudly (never
   crashes the snapshot) when the artifact and code disagree.
+- **Bad MLE fit (live path)**: every cycle's fresh ETAS fit passes a
+  plausibility gate (`forecast.params_gate`: shape-param envelopes
+  `PARAM_BOUNDS` + K within 100x of the previous cycle's archived fit). A
+  gate failure — e.g. the simplex stuck in a bad local optimum right after a
+  huge mainshock floods the 3-yr fit window — falls back to the previous
+  cycle's archived shape params from `forecast_history` (mu is recomputed
+  from the current catalog either way) and the snapshot is flagged
+  (`fit_gate: {mode: fallback, reason}`, also in `/health` via
+  `ingest_state('fit_gate_last')`). Gate envelopes validated on simulated
+  ETAS catalogs: legitimate fits (α≈1.1, p≈1.6) pass untouched.
 
 ## Record review cadence (pre-registered 2026-10-11, first review 2026-10-14)
 

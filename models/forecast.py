@@ -799,6 +799,46 @@ def fit_etas_mle(events, mc, t0=None, t1=None):
             "t0": t0, "t1": t1, "n": len(times)}
 
 
+# Live-path fit gate (stability guardrail): bounds the ETAS shape params a
+# fresh MLE fit may publish. Wide envelopes around the validated backtest
+# regime (p ~ 1.0-1.3, alpha ~ 1.0-1.5, c ~ 0.01-0.1 d) — tight enough to
+# catch a simplex stuck in a bad local optimum right after a huge mainshock
+# floods the fit window, loose enough that legitimate refits never trip it.
+# K has no absolute scale (catalog-dependent) — it is gated RELATIVELY
+# against the previous cycle's archived fit instead. The fitted mu is not
+# gated: it is overwritten by the rate-balance background anyway.
+PARAM_BOUNDS = {"p": (0.4, 2.5), "c": (1e-4, 1.0), "alpha": (0.2, 4.0)}
+PARAM_K_RATIO = 100.0          # K_new / K_prev must stay inside this band
+
+
+def params_gate(pr, prev=None):
+    """Return None if an ETAS MLE fit is plausible to publish, else a short
+    reason string (the live-path fallback trigger — run_all._gated_fit).
+    Checks: required params present, finite and positive; each shape param
+    inside PARAM_BOUNDS; and (when a previous fit exists) K within
+    PARAM_K_RATIO of it — a sudden order-of-magnitude productivity jump is a
+    fit artifact, not seismicity. Missing/corrupt prev keys skip the
+    relative check (tolerant of older archive rows)."""
+    if not isinstance(pr, dict):
+        return "not a dict"
+    for k in ("mu", "K", "alpha", "c", "p"):
+        v = pr.get(k)
+        if not isinstance(v, (int, float)) or isinstance(v, bool) \
+                or not math.isfinite(v) or v <= 0:
+            return f"{k} missing/non-positive"
+    for k, (lo, hi) in PARAM_BOUNDS.items():
+        if not lo <= pr[k] <= hi:
+            return f"{k}={pr[k]:g} outside [{lo:g}, {hi:g}]"
+    if isinstance(prev, dict):
+        k0 = prev.get("K")
+        if isinstance(k0, (int, float)) and not isinstance(k0, bool) \
+                and math.isfinite(k0) and k0 > 0:
+            ratio = pr["K"] / k0
+            if not 1.0 / PARAM_K_RATIO <= ratio <= PARAM_K_RATIO:
+                return f"K {ratio:.3g}x previous fit"
+    return None
+
+
 def fit_region_k(train, mc, params, window_days=MLE_FIT_DAYS, min_pairs=200,
                  n_passes=2, n_golden=40, fit_alpha=None):
     """Per-region ETAS productivity K_r AND magnitude-scaling alpha_r by
