@@ -77,6 +77,10 @@ BACKFILL_MC = 5.5                              # stratum complete since 1964 (ba
 AFT_MIN_MAG = 6.5                             # aftershock watch: mainshocks at/above
 AFT_WINDOW_DAYS = 90.0                        # ...and within this lookback
 AFT_HORIZON_DAYS = 7.0                        # ...get P(aftershock >= M-1 within this)
+REGIONAL_TOP_N = 2                            # per-region cells published alongside the
+                                              # global top-10 (see forecast_snapshot) so a
+                                              # zoomed regional view is never empty just
+                                              # because one distant swarm owns the top-10
 CAL_FILE = Path(__file__).parent / "calibration.json"
 SKILL_FILE = Path(__file__).parent / "skill.json"    # walk-forward skill for the dashboard
 DEEP_DEPTH_KM = 70.0                         # depth covariate: at/below this ...
@@ -2459,6 +2463,27 @@ def forecast_snapshot(events, mc, b, grid_deg, mstar, horizons, params=None, cal
         exp = expected_counts(lam_bg_m, lam_cl_s, b, mstar, mc, h, b_region, mc_region, mc)
         probs = forecast_probs(exp)
         top = sorted(probs.items(), key=lambda kv: -kv[1])[:10]
+        # per-region top-ups: the global top-10 concentrates on the currently
+        # hottest sequences (one active swarm can claim every slot), so a
+        # zoomed regional view (himalaya etc.) would render empty even though
+        # the model has a ranked forecast there. Publish each region's own
+        # best cells (deduped against the global picks) so every region's map
+        # shows its actual local top. Same calibration path as global cells;
+        # they join the archived record and accrue per-region verification
+        # evidence via coverage_from_archive (honest, not display-only).
+        chosen = {c for c, _ in top}
+        by_rn = {}
+        for c, p in probs.items():
+            rn = region_of(c[0], c[1])
+            if rn is not None:
+                by_rn.setdefault(rn, []).append((p, c))
+        regional_top = []
+        for rn, lst in by_rn.items():
+            for p, c in sorted(lst, key=lambda kv: -kv[0])[:REGIONAL_TOP_N]:
+                if c not in chosen:
+                    chosen.add(c)
+                    regional_top.append((c, p))
+        top = top + sorted(regional_top, key=lambda kv: -kv[1])
         cells_out = []
         for c, p in top:
             fd = fault_dists.get(_fault_key(c)) if fault_dists else None
