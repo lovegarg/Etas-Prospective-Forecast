@@ -172,7 +172,10 @@ Today: strong tier-1 scaffolding, nothing in tier 2, partial tier 3.
   output.** The raw N-test fails 100%; the model passes only after the
   train-phi + overdispersion correction. That correction is (a) non-circular
   (phi from training origins, applied to untouched slices), (b)
-  mechanism-explained (ETAS overdispersion, phi=2.2), and (c) prospectively
+  mechanism-explained (ETAS overdispersion, phi=2.2 — REVISITED 2026-11-27,
+  see v6.4a below: at the M>=4.5 target this phi is bias-dominated and the
+  corrected statistic is RETRACTED as a consistency claim; phi=2.2 is the
+  M5.8-era value where the model was level-fair), and (c) prospectively
   checkable via the archive — but it must also be validated PROSPECTIVELY:
   the archived forecasts' outcomes, scored exactly as published, are the
   real bar. "Raw model fails, so we built a ruler that makes it pass" is the
@@ -260,6 +263,44 @@ IG/N-test values shifted only in the third decimal vs the 2026-10-08 run
 stable. `--shuffle-null 0` safety: `paired_perm_test` imports `random`
 locally so the paired test cannot NameError when the shuffle block is
 skipped.
+
+**v6.4a — φ decomposition: the "corrected N-test passes" claim is
+RETRACTED (2026-11-27, found during paper drafting).** Cross-checking the
+artifact against this file's prose exposed a ~60-70x inconsistency: this
+file says phi=2.2 (lines 39/175/566) while the 2026-11-27 artifact
+implies phi_train=168.6 and phi_global=160.5. Both are real — they measure
+different eras — and the resolution invalidates the consistency claim:
+
+- **The msq statistic conflates bias² with variance.** `phi =
+  E[(n-f)²]/E[f]` decomposes as `Var(n-f) + mean_dev²`. From the logged
+  artifact alone (overdetermined; reproduces three fields to 4 decimals):
+  mean n = 142.9/origin, mean fc = 56.7 (the documented 0.40x level gap)
+  → mean_dev = 86.1; E[(n-f)²] = 9110 = **bias² 7418 (81.4%)** + var 1692
+  (18.6%). Raw z = 86.1/√56.7 = 11.434 — the raw N-test failure at M≥4.5
+  is the LEVEL GAP, one-signed, not dispersion (which would inflate |z|
+  symmetrically).
+- **phi=2.2 is the M≥5.8-era value** (lines 39, 566), where mean z ≈ −0.97
+  ≈ 0 (level-fair model) so the same statistic measured genuine dispersion.
+  The v6 prose carried it forward as the mechanism explanation
+  (line 175) — stale, now flagged inline.
+- **The corrected statistic is a bias/RMS ratio.** z_corr =
+  mean_dev/√E[(n-f)²] = 86.1/95.4 = 0.9024 (logged: 0.9023). For any
+  forecast with a STABLE level bias this is pinned just below 1
+  regardless of calibration quality — near-zero power against the actual
+  failure mode. "z=+0.87, fail 0%" is structural, not evidential.
+  RETRACTED as a consistency claim; the statistic remains meaningful only
+  for level-fair models (the M5.8 case).
+- **What survives:** dispersion-only phi = Var/mean_fc ≈ 30 (≈12x the
+  Poisson floor at the observed rate) — genuine clustering overdispersion,
+  reported as a measured quantity. The SKILL claims (paired permutation
+  p<1e-4, shuffle p=0.000, t=+7.45) are untouched: model and background
+  share the level bias, which cancels in the paired diffs, and the
+  shuffle holds expected counts fixed.
+- **Instrumentation:** `backtest()` now logs `n_decomp` (train + global:
+  n, mean_fc, mean_dev, msq, var_dev, phi_msq, phi_disp) into skill.json
+  and prints the split, so the artifact carries the evidence directly.
+  Direct-print run launched 2026-11-27 (validated config); paper
+  (paper/methods_validation.tex) rewritten to the honest framing same day.
 
 ## Tier A (2026-10-10): speed + early-onset visibility
 

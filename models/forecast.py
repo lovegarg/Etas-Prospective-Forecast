@@ -2120,15 +2120,40 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     # inflates |z| — a high fail fraction can be a measurement artifact
     # rather than model hotness. phi = Var_emp(n - n_fc) / mean(n_fc);
     # corrected z = z / sqrt(phi).
+    #
+    # CAVEAT (v6.4a, 2026-11-27): the msq statistic E[(n-f)^2]/E[f] CONFLATES
+    # squared level bias with variance. When the forecast is unbiased
+    # (M5.8-era: mean z ~ -0.97) it is a genuine dispersion estimate (phi ~ 2.2);
+    # at M>=4.5 the documented 0.40x level gap dominates (bias^2 ~ 81% of msq)
+    # and the "corrected" z is structurally mean_dev/RMS_dev ~ <1 — a
+    # bias-to-RMS ratio with near-zero power against the stable level bias.
+    # n_decomp below logs the split so the artifact carries the evidence.
     n_var_ratio = n_z_mean_od = n_fail_od = None
+    n_decomp = None
     if per_origin:
         devs = [n - f for _, _, n, f in per_origin]
         mean_fc = sum(f for _, _, _, f in per_origin) / len(per_origin)
         if mean_fc > 0:
-            n_var_ratio = sum(d * d for d in devs) / len(devs) / mean_fc
-            sq = math.sqrt(n_var_ratio)
-            n_z_mean_od = sum(zs) / len(zs) / sq if zs else None
-            n_fail_od = sum(1 for z in zs if abs(z) / sq > 2) / len(zs) if zs else None
+            msq = sum(d * d for d in devs) / len(devs)
+            n_var_ratio = msq / mean_fc
+            mean_dev_g = sum(devs) / len(devs)
+            var_dev_g = msq - mean_dev_g * mean_dev_g
+            n_z_mean_od = sum(zs) / len(zs) / math.sqrt(n_var_ratio) if zs else None
+            n_fail_od = sum(1 for z in zs if abs(z) / math.sqrt(n_var_ratio) > 2) / len(zs) if zs else None
+            decomp_g = {"n_origins": len(devs), "mean_fc": mean_fc,
+                        "mean_dev": mean_dev_g, "msq": msq,
+                        "var_dev": var_dev_g, "phi_msq": n_var_ratio,
+                        "phi_disp": var_dev_g / mean_fc}
+            decomp_t = None
+            if phi_train is not None:
+                msq_t = phi_train * mean_fc_t
+                mean_dev_t = sum(devs_t) / len(devs_t)
+                var_dev_t = msq_t - mean_dev_t * mean_dev_t
+                decomp_t = {"n_origins": len(devs_t), "mean_fc": mean_fc_t,
+                            "mean_dev": mean_dev_t, "msq": msq_t,
+                            "var_dev": var_dev_t, "phi_msq": phi_train,
+                            "phi_disp": var_dev_t / mean_fc_t}
+            n_decomp = {"train": decomp_t, "global": decomp_g}
 
     # per-threshold phi: overdispersion is magnitude-dependent — M>=6.5 counts
     # are far less inflated by within-catalog aftershock bursts (sparser, less
@@ -2325,6 +2350,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             "n_z_holdout_mean": n_z_hold, "n_fail_holdout_frac": n_fail_hold,
             "n_var_ratio": n_var_ratio, "n_z_mean_od": n_z_mean_od,
             "n_fail_frac_od": n_fail_od,
+            "n_decomp": n_decomp,
             "n_var_ratio2": n_var_ratio2, "n_z_mean_od2": n_z_mean_od2,
             "n_fail_frac_od2": n_fail_od2,
             "n_z_holdout_od": n_z_hold_od, "n_fail_holdout_od": n_fail_hold_od,
@@ -2806,6 +2832,18 @@ def main():
             print(f"  N-test  overdispersion ratio   : {bt['n_var_ratio']:.2f}"
                   f"  -> z/sqrt(phi) mean {bt['n_z_mean_od']:+.3f}"
                   f" / fail {bt['n_fail_frac_od'] * 100:.1f}%")
+        if bt.get("n_decomp"):
+            dc = bt["n_decomp"]
+            for lbl in ("train", "global"):
+                d_ = dc.get(lbl)
+                if not d_:
+                    continue
+                bias2 = d_["mean_dev"] ** 2
+                print(f"    phi decomp [{lbl:6s}] n={d_['n_origins']:3d}"
+                      f"  mean_fc={d_['mean_fc']:7.1f}  mean_dev={d_['mean_dev']:+7.1f}"
+                      f"  E[(n-f)^2]={d_['msq']:8.0f} = bias^2 {bias2:7.0f}"
+                      f" ({100 * bias2 / d_['msq']:4.1f}%) + var {d_['var_dev']:7.0f}"
+                      f"  -> dispersion-only phi {d_['phi_disp']:.1f}")
         if bt.get("n_var_ratio2") is not None:
             print(f"  N-test  overdispersion M{bt['mstar2']:g}+  : {bt['n_var_ratio2']:.2f}"
                   f"  -> z/sqrt(phi) mean {bt['n_z_mean_od2']:+.3f}"
@@ -2900,6 +2938,7 @@ def main():
              "n_fail_holdout_frac": bt.get("n_fail_holdout_frac"),
              "n_var_ratio": bt.get("n_var_ratio"), "n_z_mean_od": bt.get("n_z_mean_od"),
              "n_fail_frac_od": bt.get("n_fail_frac_od"),
+             "n_decomp": bt.get("n_decomp"),
              "n_var_ratio2": bt.get("n_var_ratio2"), "n_z_mean_od2": bt.get("n_z_mean_od2"),
              "n_fail_frac_od2": bt.get("n_fail_frac_od2"),
              "n_z_holdout_od": bt.get("n_z_holdout_od"),
