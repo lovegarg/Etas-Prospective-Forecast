@@ -225,6 +225,42 @@ cancel or enter both sides identically, so the calibration gate does not
 apply; the discipline that DOES apply is the phrasing discipline (no
 countdown-to-strike anywhere).
 
+**v6.4 — paired permutation test (2026-11-27, VALIDATED and live in the
+artifact):** the paired-permutation significance test flagged as the tier-1
+gap (see the missing list above) is implemented in `backtest()`
+(`paired_perm_test`, forecast.py) and exported to `skill.json`. For each
+walk-forward origin the per-quake paired IG difference
+d_i = (ll_model − ll_bg) / n_obs is computed; the null (no systematic model
+advantage over climatology) is built by random sign-flips across origins
+(10,000 permutations, seed 12345); the p-value is the fraction of permuted
+means ≥ the observed mean. Unlike the train-φ N-test, the permutation never
+touches φ — it is an independent line of evidence against the "built a ruler
+to pass" objection — and unlike the spatial shuffle (which permutes event
+LOCATIONS within an origin), it permutes WHICH forecast wins each origin.
+
+Validated run (single run, one artifact — skill.json `fitted_at`
+```
+config: --bt-start-year 2013 --b-span 99999 --mstar 4.5 --horizon 7 --shuffle-null 20
+origins: 169 · target events: 24,146
+ig_final_test           : +0.1040 nats/quake  (CI [+0.0912, +0.1481], t=+7.45)
+ig_paired_p_holdout     : 0/10,000 permutations exceeded  ->  p < 1e-4
+ig_paired_p_final       : 0/10,000 permutations exceeded  ->  p < 1e-4
+ig_shuffle_p            : 0.000 (20 permuted catalogs)
+n_z_final (train-phi)   : +0.866, fail 0%   (raw z=+11.43, fail 100% — unchanged)
+n_z_mean_od             : +0.902, fail 3.0%
+```
+Honest reading: p = 0.0 means ZERO of 10,000 sign-flip permutations produced
+a mean ≥ the observed paired difference — report as **p < 10⁻⁴** (bounded by
+the permutation count), never as "p = 0". All three lines of evidence
+(permutation superiority, spatial allocation, overdispersion-corrected count
+consistency) agree, and all numbers in the block above come from the SAME
+run/artifact (skill.json + calibration.json regenerated together). The
+IG/N-test values shifted only in the third decimal vs the 2026-10-08 run
+(0.1051 → 0.1040; the catalog grew), confirming the validated state is
+stable. `--shuffle-null 0` safety: `paired_perm_test` imports `random`
+locally so the paired test cannot NameError when the shuffle block is
+skipped.
+
 ## Tier A (2026-10-10): speed + early-onset visibility
 
 1. **M5+ fast path (#1).** `ingest/fastpath.py` + a 1-min systemd timer: the

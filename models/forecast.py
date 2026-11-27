@@ -2183,6 +2183,35 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
         ig_shuffle_p = (sum(1 for v in igs_shuf if v >= ig) / len(igs_shuf)
                         if igs_shuf else None)
 
+    # paired permutation test (CSEP-style T-test): per-origin IG difference
+    # between model and climatology; null = random sign flips across origins.
+    ig_paired_p_holdout = ig_paired_p_final = None
+    if params is None and per_origin:
+        def paired_perm_test(origin_slice, n_perm=10000):
+            # local import: `random` is otherwise only bound when the
+            # shuffle-null block ran (shuffle_n > 0) — a --shuffle-null 0 run
+            # would hit NameError here and kill the backtest at the finish line
+            import random
+            diffs = []
+            for ll_m, ll_bg, n_obs, _ in origin_slice:
+                if n_obs > 0:
+                    diffs.append((ll_m - ll_bg) / n_obs)
+            if not diffs:
+                return None
+            obs_mean = sum(diffs) / len(diffs)
+            rng = random.Random(12345)
+            null_ge = 0
+            for _ in range(n_perm):
+                perm_mean = sum(d * (1 if rng.random() < 0.5 else -1) for d in diffs) / len(diffs)
+                if perm_mean >= obs_mean:
+                    null_ge += 1
+            return null_ge / n_perm
+
+        if t1 >= 10:
+            ig_paired_p_holdout = paired_perm_test(per_origin[t1:t2])
+        if t2 >= 10:
+            ig_paired_p_final = paired_perm_test(per_origin[t2:])
+
     # per-stratum N-test breakdown: which REGION drives the residual one-signed
     # bias (the corrected mean z -0.654)? The per-region z's locate the bias —
     # measure first, then target the fix (per-region alpha / K_r / depth).
@@ -2311,6 +2340,8 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             "b_anom_homog": bool(b_anom_homog),
             "bg_bandwidth_km": bw_km, "mstar2": mstar2 if mstar2 > 0 else None,
             "ig_shuffle_p": ig_shuffle_p, "shuffle_n": shuffle_n if shuffle_n > 0 else None,
+            "ig_paired_p_holdout": ig_paired_p_holdout,
+            "ig_paired_p_final": ig_paired_p_final,
             "n_breakdown": n_breakdown,
             "mu_final": pr.get("mu"), "mu_at_floor": pr.get("mu_at_floor"),
             "band_factor": (band_factors[-1] if band_factors else None),
@@ -2878,6 +2909,8 @@ def main():
              "n_target2": bt.get("n_target2"), "b_span_days": args.b_span,
              "mu_final": bt.get("mu_final"), "mu_at_floor": bt.get("mu_at_floor"),
              "band_factor": bt.get("band_factor"), "band_factor_mean": bt.get("band_factor_mean"),
+             "ig_paired_p_holdout": bt.get("ig_paired_p_holdout"),
+             "ig_paired_p_final": bt.get("ig_paired_p_final"),
              "decision": bt.get("decision")}), indent=2))
         print(f"  skill summary -> {skill_out.name}\n")
 
