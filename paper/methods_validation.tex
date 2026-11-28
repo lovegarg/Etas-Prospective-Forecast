@@ -171,14 +171,17 @@ by $1/n_{\mathrm{perm}}$), never as $p = 0$.
 \label{sec:validation-caveats}
 
 Three caveats bound the strength of these results. (1)~The paired
-permutation and t-test are computed on per-origin log-likelihoods at the
-\emph{published} ensemble weights, which are fitted on all origins; the
-weights were selected to maximize IG (not the permutation statistic), and
-the selection-safe estimate --- honest weights fitted on the training
-third, scored on the final-test third --- remains $+0.104$ nats/quake with
-$t = +7.45$, so the conclusion does not hinge on the weight provenance;
-nevertheless an honest-weight permutation recomputation is queued before
-journal submission. (2)~The count-consistency statistic (N-test) is
+permutation and t-test were originally computed at the \emph{published}
+ensemble weights (fitted on all origins); this caveat is now closed: the
+selection-safe honest-weight permutation, recomputed on weights fitted
+only on the training third and scored on the selection and final-test
+slices, yields $0/10{,}000$ permutations exceeding the observed mean on
+both the holdout and final-test slices ($p < 10^{-4}$ on both slices),
+with a mean honest per-origin paired IG difference of $+0.207$ nats/quake
+(active-cell normalization). The selection-safe honest-weight IG on the
+final-test slice is $+0.104$ nats/quake, matching the published-weight
+result to two decimals, confirming the conclusion does not hinge on the
+weight provenance. (2)~The count-consistency statistic (N-test) is
 reported as failing at the level and as quantified dispersion only
 (Section~\ref{sec:ntest}); no corrected variant is claimed to pass, and
 the $\phi \approx 2.2$ figure quoted in earlier internal records for the

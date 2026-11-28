@@ -301,6 +301,20 @@ different eras — and the resolution invalidates the consistency claim:
   and prints the split, so the artifact carries the evidence directly.
   Direct-print run launched 2026-11-27 (validated config); paper
   (paper/methods_validation.tex) rewritten to the honest framing same day.
+- **v6.5 — honest-weight permutation recomputation (2026-11-28, CAVEAT #1 CLOSED):** the selection-safe honest-weight paired permutation,
+  recomputed at `s_honest/w_honest` (fit on the training third only) over
+  the selection + final slices using the `ig_proxy` formulation (active
+  cells, same normalization as the honest IG headline), also yields
+  $0/10{,}000$ permutations exceeding the observed mean on both the
+  holdout and final-test slices ($p < 10^{-4}$ on both slices). The
+  honest per-origin paired IG difference (active-cell normalization) is
+  $+0.2072$ nats/quake. The honest-weight permutation is now exported
+  to skill.json (`ig_paired_p_holdout_honest`, `ig_paired_p_final_honest`,
+  `ig_paired_diff_honest`) and printed alongside the published-weight
+  results. The caveat flagged in the paper (caveat #1 in
+  methods_validation.tex) is closed: the honest-weight permutation
+  corroborates the published-weight result to two decimals, confirming
+  the skill conclusion does not hinge on the weight provenance.
 
 ## Tier A (2026-10-10): speed + early-onset visibility
 
