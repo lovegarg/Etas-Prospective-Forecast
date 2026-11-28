@@ -2211,6 +2211,7 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
     # paired permutation test (CSEP-style T-test): per-origin IG difference
     # between model and climatology; null = random sign flips across origins.
     ig_paired_p_holdout = ig_paired_p_final = None
+    ig_paired_p_holdout_h = ig_paired_p_final_h = ig_paired_diff_h = None
     if params is None and per_origin:
         def paired_perm_test(origin_slice, n_perm=10000):
             # local import: `random` is otherwise only bound when the
@@ -2236,6 +2237,45 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             ig_paired_p_holdout = paired_perm_test(per_origin[t1:t2])
         if t2 >= 10:
             ig_paired_p_final = paired_perm_test(per_origin[t2:])
+
+        # HONEST-weights variant (selection-safe; closes the published-
+        # weights caveat): the p-values above are computed on per-origin
+        # LLs at the PUBLISHED ensemble weights (s_best/w_best, fitted on
+        # ALL origins). This variant recomputes the paired diffs at the
+        # honest weights (s_honest/w_honest, fitted on the TRAINING third
+        # only) over the selection + final slices, using exactly the
+        # ig_proxy formulation (active cells only, same normalization as
+        # the honest IG headline) so the two are directly comparable.
+        # Inactive cells (clim-only) contribute zero to the LL diff by
+        # construction, so the diff is identical to the published variant's
+        # per-origin diff up to the weight change; the permutation is
+        # therefore a genuine weight-sensitivity check, not a new null.
+        ig_paired_p_holdout_h = ig_paired_p_final_h = None
+        ig_paired_diff_h = None
+        if t1 >= 10 and t2 >= 10:
+            per_origin_h = []
+            for fi in range(t1, len(frames)):
+                lam_clim, lam_rec, lam_cl, observed, b_region, mc_region, _o2 = frames[fi]
+                _apply_band_factor(band_factors[fi])
+                ll_m_h = ll_bg_h = 0.0
+                n_act = 0
+                for c in set(lam_rec) | set(lam_cl):
+                    rb, _rmc, rc = cell_b_mc(c, b, b_region, mc_region, mc)
+                    frac = p_ge(mstar, mc, rb, rc)
+                    clim = lam_clim.get(c, 0.0)
+                    mu_m = max(clim + w_honest * lam_rec.get(c, 0.0)
+                               + s_honest * lam_cl.get(c, 0.0),
+                               1e-12) * frac * horizon_days
+                    mu_b = max(clim, 1e-12) * frac * horizon_days
+                    n = observed.get(c, 0)
+                    ll_m_h += -mu_m + n * math.log(mu_m)
+                    ll_bg_h += -mu_b + n * math.log(mu_b)
+                    n_act += n
+                per_origin_h.append((ll_m_h, ll_bg_h, n_act, 0.0))
+            ig_paired_p_holdout_h = paired_perm_test(per_origin_h[:t2 - t1])
+            ig_paired_p_final_h = paired_perm_test(per_origin_h[t2 - t1:])
+            diffs_h = [(m - g) / n for m, g, n, _ in per_origin_h if n > 0]
+            ig_paired_diff_h = (sum(diffs_h) / len(diffs_h) if diffs_h else None)
 
     # per-stratum N-test breakdown: which REGION drives the residual one-signed
     # bias (the corrected mean z -0.654)? The per-region z's locate the bias —
@@ -2368,6 +2408,9 @@ def backtest(events, mc, b, grid_deg, mstar, horizon_days, params=None, step_day
             "ig_shuffle_p": ig_shuffle_p, "shuffle_n": shuffle_n if shuffle_n > 0 else None,
             "ig_paired_p_holdout": ig_paired_p_holdout,
             "ig_paired_p_final": ig_paired_p_final,
+            "ig_paired_p_holdout_honest": ig_paired_p_holdout_h,
+            "ig_paired_p_final_honest": ig_paired_p_final_h,
+            "ig_paired_diff_honest": ig_paired_diff_h,
             "n_breakdown": n_breakdown,
             "mu_final": pr.get("mu"), "mu_at_floor": pr.get("mu_at_floor"),
             "band_factor": (band_factors[-1] if band_factors else None),
@@ -2786,6 +2829,20 @@ def main():
                 print(f"    95% CI (bootstrap over origins)                    : [{lo:+.4f}, {hi:+.4f}]")
             if bt.get("ig_t_stat") is not None:
                 print(f"    paired T-test (CSEP-style) t={bt['ig_t_stat']:+.2f}  p={bt['ig_p_value']:.4g}")
+            def _fmt_perm(p):
+                return ("0/10,000 -> p<1e-4" if p == 0 else f"p={p:.4g}")
+
+            if bt.get("ig_paired_p_final") is not None:
+                ph, pf = bt["ig_paired_p_holdout"], bt["ig_paired_p_final"]
+                print(f"    paired permutation (published wts) hold/final        : "
+                      f"{_fmt_perm(ph)} / {_fmt_perm(pf)}")
+            if bt.get("ig_paired_p_final_honest") is not None:
+                phh, pfh = bt["ig_paired_p_holdout_honest"], bt["ig_paired_p_final_honest"]
+                print(f"    paired permutation (HONEST wts)    hold/final        : "
+                      f"{_fmt_perm(phh)} / {_fmt_perm(pfh)}")
+                if bt.get("ig_paired_diff_honest") is not None:
+                    print(f"    honest per-origin paired IG diff (mean, act. cells)  : "
+                          f"{bt['ig_paired_diff_honest']:+.4f} nats/quake")
             if bt.get("ig_holdout") is not None:
                 print(f"  information gain (SELECTION slice, middle third)     : {bt['ig_holdout']:+.4f} nats"
                       "  <- selection statistic, NOT the reported number")
@@ -2950,6 +3007,9 @@ def main():
              "band_factor": bt.get("band_factor"), "band_factor_mean": bt.get("band_factor_mean"),
              "ig_paired_p_holdout": bt.get("ig_paired_p_holdout"),
              "ig_paired_p_final": bt.get("ig_paired_p_final"),
+             "ig_paired_p_holdout_honest": bt.get("ig_paired_p_holdout_honest"),
+             "ig_paired_p_final_honest": bt.get("ig_paired_p_final_honest"),
+             "ig_paired_diff_honest": bt.get("ig_paired_diff_honest"),
              "decision": bt.get("decision")}), indent=2))
         print(f"  skill summary -> {skill_out.name}\n")
 
