@@ -1,22 +1,73 @@
 % =====================================================================
 % introduction.tex — Introduction section
-% PROVENANCE: This is a placeholder; write prose after paper shape is visible
 % =====================================================================
 
 \section{Introduction}
 \label{sec:intro}
 
-% TODO: Write after paper shape is visible in Overleaf.
-%
-% Suggested structure:
-% 1. The forecasting gap: why existing operational forecasts (USGS OEF, etc.)
-%    don't cover M≥4.5 at 7-day horizon with calibration + prospective record.
-% 2. This work: ETAS-MLE two-stratum, calibrated, prospective, public record.
-% 3. Three-test validation protocol (skill + consistency).
-% 4. Key results preview (IG +0.104, p<10⁻⁴ perm, φ_disp≈30).
-% 5. Decision layer + prospective record = actionable, not just academic.
-% 5. Paper roadmap.
+Operational earthquake forecasting (OEF) has matured from a research
+endeavor into a structured, testable enterprise with defined protocols
+and public accountability \citep{jordan2011operational}.  The Collaboratory
+for the Study of Earthquake Predictability (CSEP) now provides the
+standard framework for prospective, blinded forecast evaluation
+\citep{csep2024, zechar2011efficient, schorlemmer2007relm, rhodes2020statistical}.
+Yet existing operational systems --- USGS OEF \citep{gerstenberger2005prospective},
+UCERF3-ETAS \citep{savran2020pseudoprospective}, and the Italian OEF
+\citep{console2010probability, murru2008real} --- target either larger
+magnitudes ($M\ge5$--$6$) or longer horizons (decadal to annual), and
+none publishes a calibrated, prospective, 7-day forecast for
+$M\ge4.5$ with a closed artifact chain from model specification through
+public record.
 
-% ~400-600 words.
+This paper presents such a forecast.  We fit a temporal
+Epidemic-Type Aftershock Sequence (ETAS) point process by maximum
+likelihood on a two-stratum catalog: the base rate is inferred on the
+complete $M\ge5.5$ backfill, and the target $M\ge4.5$ rate is obtained
+via Gutenberg--Richter extrapolation \citep{gutenberg1944frequency,
+ogata1988statistical, ogata1999seismicity, zhuang2002stochastic,
+zhuang2004analyzing}.  The model produces a Poisson-rate forecast on a
+1.0-degree grid (0.5-degree refinement near plate boundaries) for the
+next 7 days, calibrated via isotonic+Platt post-processing
+\citep{werner2011high, zechar2011efficient}.  Every snapshot is
+archived and scored prospectively against closing windows; the public
+record resolves from 2026-10-14 onward.
+
+Validation follows a three-test protocol designed so that no two tests
+share assumptions \citep{zechar2011efficient, rhoades2011efficient,
+schorlemmer2007relm}:
+
+\begin{enumerate}
+\item \textbf{Skill:} Information gain (IG) over the
+smoothed-seismicity baseline \citep{helmstetter2007highres,
+werner2011high}, assessed by (a) a paired permutation test at both
+published and selection-safe honest ensemble weights (CSEP T-test
+style), (b) a spatial shuffle null, and (c) a parametric paired
+$t$-test.
+\item \textbf{Consistency:} CSEP-family N/S/M-tests with an
+overdispersion correction estimated on training origins only
+\citep{zechar2008testing, rhoades2011efficient}.  The raw N-test fails
+one-sidedly (mean $z=+11.43$) due to the documented $0.40\times$ level
+gap; the train-$\phi$ corrected statistic is \emph{retracted} as a
+consistency claim (it measures bias-to-RMS, not dispersion).
+\item \textbf{Independence:} The skill tests cancel the shared level
+bias via paired differences and hold expected counts fixed; they are
+therefore insulated from the N-test's failure mode.
+\end{enumerate}
+
+Key results (final-test slice, 56 origins, 24,146 target events):
+IG $+0.104$ nats/quake ($p\approx9.4\times10^{-14}$); paired
+permutation $p<10^{-4}$ under both weight choices; spatial shuffle
+$p=0.000$; residual dispersion $\phi_{\mathrm{disp}}\approx30$
+($\approx12\times$ Poisson floor); S-test positive in 81.1\% of
+origins; M-test shows a known conservative bias in $E[M_{\max}]$.  A
+frozen Tier-2 decision layer beats both ``always'' and ``never''
+baselines at all tested cost-loss ratios.
+
+The paper is organized as follows.  Section~\ref{sec:methods} details
+the three-test validation protocol and its provenance.  Section~\ref{sec:results}
+reports all quantitative results from the single validated artifact.
+Section~\ref{sec:discussion} interprets the level gap, the retraction,
+the dispersion, and the prospective record as the ultimate arbiter.
+Section~\ref{sec:conclusion} summarizes.
 
 \endinput

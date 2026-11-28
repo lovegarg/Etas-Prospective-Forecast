@@ -1,34 +1,101 @@
 % =====================================================================
 % discussion.tex — Discussion section
-% PROVENANCE: This is a placeholder; write prose after paper shape is visible
 % =====================================================================
 
 \section{Discussion}
 \label{sec:discussion}
 
-% TODO: Write after paper shape is visible in Overleaf.
-%
-% Suggested structure:
-% 1. What this is / is not: calibrated ETAS-MLE, prospective, public record.
-%    NOT a prediction system; level gap means counts are off, but skill is real.
-% 2. The retraction as a credibility signal (N-test): why showing the failure
-%    and the correct reasoning strengthens rather than weakens the paper.
-%    Reference MODEL.md §v6.4a and v6.5.
-% 3. Level gap: two-stratum design choice (rate on M≥5.5, target M≥4.5).
-%    Decomposed into mains-vs-all + b-choice. Not fixed; prospective record
-%    will adjudicate.
-% 4. Dispersion at M≥4.5: φ_disp≈30 (12× Poisson) is real, not an artifact.
-%    Higher than M≥5.8-era φ≈2.2 because in-window aftershock mass is larger
-%    at lower threshold — physically expected.
-% 5. Skill vs. consistency: permutation tests are robust to level bias
-%    (paired diffs cancel shared bias). N-test is not.
-% 6. Prospective record: first M≥4.5 windows resolve 2026-10-14; pre-registered
-%    weekly review with four triggers. This is the real bar.
-% 7. Limitations: equity gap (low-instrumentation regions), no Tier 2
-%    prospective decision validation, no SLA, single-box deployment.
-% 8. Future work: honest-weight permutation (done, corroborates), CSEP
-%    submission, peer-reviewed methods paper, agency alignment.
+\subsection{What this is and is not}
+This work is a calibrated, prospective ETAS-MLE forecast for
+$M\ge4.5$ at 7-day horizon with a public record and a closed artifact
+chain.  It is \emph{not} a deterministic prediction system.  The
+documented $0.40\times$ level gap means the forecast's expected count
+systematically underestimates the observed count; users must understand
+this before relying on absolute rates.  However, the skill signal
+(information gain, spatial allocation, rank-ordering) is statistically
+robust and survives the honesty correction (Section~\ref{sec:validation-caveats}).
 
-% ~800-1200 words.
+\subsection{The N-test retraction as a credibility signal}
+The raw N-test fails one-sidedly (mean $z=+11.43$, 100\% fail).  The
+overdispersion-corrected N-test, previously reported as ``passing''
+($z=+0.87$, fail $0\%$), is here \emph{retracted} as a consistency
+claim.  The correction statistic $z^{\mathrm{corr}} =
+\overline{n-f}\,/\,\mathrm{RMS}(n-f)$ is structurally pinned just below
+$1$ for any forecast with a stable level bias; it has near-zero power
+against the actual failure mode \citep{zechar2008testing,
+zechar2011efficient}.  The retraction is documented in MODEL.md
+\S v6.4a and v6.5 with the full bias-variance decomposition (bias$^2$
+81\% of mean-square).  We argue that showing the failure and the
+correct reasoning strengthens the paper: a forecast that claims perfect
+consistency where none exists is less credible than one that documents
+the gap and explains why it is not a variance issue.
+
+\subsection{Origin of the level gap}
+The level gap decomposes into two design choices: (a) the base rate
+is inferred on the $M\ge5.5$ stratum (complete, stable) and
+extrapolated to the $M\ge4.5$ target via a Gutenberg--Richter law
+\citep{gutenberg1944frequency, wells1994new, scordilis2006empirical,
+zuniga2001converting}; (b) the $b$-value choice in that extrapolation.
+Neither is an error --- both are standard in operational practice
+\citep{gerstenberger2005prospective, werner2011high,
+console2010probability, savran2020pseudoprospective} --- but their
+product yields the observed $0.40\times$ ratio.  We do not ``fix'' the
+gap; the prospective record (first windows resolve 2026-10-14) will
+adjudicate whether the extrapolation stabilizes or requires
+re-calibration.
+
+\subsection{Dispersion at $M\ge4.5$: $\phi_{\mathrm{disp}}\approx30$}
+After removing the level bias, the residual dispersion is
+$\phi_{\mathrm{disp}}=\mathrm{Var}(n-f)/\overline{f}\approx30$,
+roughly $12\times$ the Poisson floor at the observed rate.  This is
+real overdispersion from ETAS clustering, not an artifact.  It is
+higher than the $\phi\approx2.2$ observed at the $M\ge5.8$ target in
+earlier internal records because lowering the magnitude threshold
+admits vastly more in-window aftershock mass --- physically expected
+for a branching process \citep{ogata1988statistical, ogata1999seismicity,
+marsan2008extending, helmstetter2003etas, helmstetter2005importance}.
+The dispersion is reported as a measured quantity, not a passed test.
+
+\subsection{Skill vs. consistency: why the skill tests are robust}
+The paired permutation and spatial shuffle tests are insulated from the
+level gap because: (i) the model and its climatology baseline share the
+same rate stratum and hence the same first-order level bias, which
+cancels in the paired differences $d_i = \ell_{m,i} - \ell_{b,i}$; (ii)
+the spatial shuffle holds the model's expected counts fixed while
+permuting outcomes \citep{zechar2011efficient, schorlemmer2007relm}.  The skill claims therefore do not rest on the
+compromised count statistic.
+
+\subsection{Prospective record: the real bar}
+The first $M\ge4.5$ windows resolve from 2026-10-14 onward.  A
+pre-registered weekly review cadence (MODEL.md \S Record Review
+Cadence) monitors reliability breakdown, Brier drift, hit-rate sanity,
+and coverage honesty with pre-registered triggers.  This public record
+--- not the backtest --- is the ultimate arbiter.  As of the artifact
+date, the archive shows honest accrual with \texttt{first\_resolves}
+for not-yet-resolved eras.
+
+\subsection{Limitations}
+\begin{enumerate}
+\item \textbf{Equity gap:} Low-instrumentation regions have higher
+completeness thresholds; the 1.0-degree grid (0.5-degree near plate
+boundaries) may smooth over structure in these areas.
+\item \textbf{No Tier-2 prospective validation:} The decision layer is
+frozen and tested on the backtest only; its prospective behavior is
+untested.
+\item \textbf{No SLA / single-box deployment:} The API runs on a single
+no failover, no geographic redundancy.
+\item \textbf{Catalog dependence:} Results are tied to the specific
+catalog construction (ISC-GEM \citep{storchak2013isc} +
+regional augmentations); a different catalog could shift the
+quantitative results.
+\end{enumerate}
+
+\subsection{Future work}
+The honest-weight permutation (already run, corroborates significance)
+closes caveat \#1 from the validation protocol.  Remaining steps:
+CSEP submission for the $M\ge4.5$ era; a peer-reviewed methods paper
+documenting the three-test protocol and the $\phi$-decomposition
+framework; and agency alignment for operational adoption (USGS OEF
+integration, civil protection ingestion).
 
 \endinput
