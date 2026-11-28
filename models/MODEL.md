@@ -313,8 +313,10 @@ different eras — and the resolution invalidates the consistency claim:
   `ig_paired_diff_honest`) and printed alongside the published-weight
   results. The caveat flagged in the paper (caveat #1 in
   methods_validation.tex) is closed: the honest-weight permutation
-  corroborates the published-weight result to two decimals, confirming
-  the skill conclusion does not hinge on the weight provenance.
+  corroborates the *significance* of the published-weight result ($p < 10^{-4}$
+  on both slices under both weight choices); the magnitude differs
+  ($+0.2072$ vs $+0.1040$) because of the normalization change
+  (active-cell vs all-cell), not weight provenance.
 
 ## Tier A (2026-10-10): speed + early-onset visibility
 
