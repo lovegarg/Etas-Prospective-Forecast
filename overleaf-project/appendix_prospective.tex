@@ -1,0 +1,46 @@
+% =====================================================================
+% appendix_prospective.tex — Prospective record schema
+% =====================================================================
+
+\section{Prospective Record Schema}
+\label{app:prospective}
+
+\subsection{Archive Table}
+\texttt{forecast\_history} (SQLite, INSERT-only): each snapshot's
+computed\_at, mstar, horizon\_days, top\_cells\_json (JSON array of
+cells with lat, lon, prob, mmed, p24), params\_json (live ETAS params).
+
+\subsection{Scoring}
+Each archived top cell scored when its 7-day window closes:
+\begin{itemize}
+\item \texttt{hit} if an M$\geq$mstar event occurred in the cell
+  (0.5-degree tolerance for refined cells, 1.0 for coarse).
+\item \texttt{expired} if window closed with no hit.
+\item \texttt{pending} if window still open.
+\end{itemize}
+One snapshot per cell per UTC-hour (15-min cadence $\approx$672
+re-publishes/window $\to$ hourly subsampling $\approx$ independent
+samples). Segmented by target era (M$\geq$6.0/5.6/5.1/4.5).
+
+\subsection{Public Endpoint}
+\texttt{/v1/quakes} returns \texttt{record} object: per-era
+n\_resolved, n\_hits, hit\_rate, Brier, reliability bins (lo/hi/n/mean\_p/
+hit\_rate), \texttt{first\_resolves} for unresolved eras.
+
+\subsection{Pre-Registered Review Cadence}
+Weekly (Tuesdays, starting 2026-10-14), $\approx$15 min. Four
+pre-registered triggers:
+\begin{enumerate}
+\item Reliability breakdown: any bin $n\geq30$ with hit rate outside
+  $[0.5\times, 2\times]$ mean predicted probability for two consecutive
+  weeks.
+\item Brier drift: 28-day rolling Brier degrades $>20\%$ relative to
+  backtest final-test Brier for two consecutive weeks.
+\item Hit-rate sanity: overall hit rate outside backtest implied range
+  ($\sim$6--8\% for top cells at M$\geq$4.5) for two weeks.
+\item Coverage honesty: resolved-sample counts freeze while windows
+  resolve in a verifiable region.
+\end{enumerate}
+No post-hoc triggers; no action on single week (small $n$).
+
+\endinput

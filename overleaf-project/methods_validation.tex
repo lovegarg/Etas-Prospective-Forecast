@@ -1,0 +1,222 @@
+% =====================================================================
+% methods_validation.tex — Validation protocol section
+%
+% PROVENANCE (do not edit numbers without re-verifying against the artifact):
+%   All quantitative values below are read from models/skill.json,
+%   fitted_at 2026-11-27T13:05:07Z, produced by commit 9dfc9ff
+%   ("v6.4: paired permutation test") with the validated configuration:
+%     --bt-start-year 2013 --b-span 99999 --mstar 4.5 --horizon 7
+%     --shuffle-null 20   (169 origins, 24,146 target events, 1.0-deg grid
+%     with 0.5-deg refinement near plate boundaries)
+%   Run narrative and honest-reading rules: models/MODEL.md §v6.4.
+%   N-test framing follows MODEL.md §v6.4a (2026-11-27): the raw failure is
+%   LEVEL-dominated (documented 0.40x gap), phi_msq=160.5 is 81% bias^2,
+%   dispersion-only phi ~ 30; the train-phi corrected statistic is a
+%   bias/RMS ratio and is RETRACTED as a consistency claim. Direct
+%   phi-decomposition prints: instrumented backtest run (n_decomp in
+%   skill.json), launched same day.
+%   The paired-permutation and train-phi corrections are computed inside
+%   backtest() (models/forecast.py); skill.json carries ig_paired_p_holdout,
+%   ig_paired_p_final, n_z_final, n_fail_final_frac, ig_shuffle_p.
+%   Derived constant: phi_train = (n_z_holdout_mean / n_z_holdout_od)^2 = 168.6.
+% =====================================================================
+
+\subsection{Validation protocol}
+\label{sec:validation}
+
+Skill and consistency are evaluated in a strictly walk-forward design: at
+each origin time $t$, the model sees only events with $t_i < t$, forecasts
+the next $\Delta t = 7$~days, and is scored against outcomes. Origins are
+spaced 30 days apart over 2013--2026 (the era of uniform M$\geq$4.5
+reporting), yielding $169$ origins and $24{,}146$ target events. The origin
+sequence is split into three contiguous thirds: the \emph{training} third
+(all hyperparameter estimation), the \emph{selection} third (model
+comparison; reported statistics from it are labeled as selection
+statistics), and the \emph{final-test} third (untouched by any fitting or
+selection; the headline numbers below). Ensemble weights quoted from the
+live artifact ($s=0.25$, $w=0.40$) are fitted on all origins for the
+operational forecast; all skill statistics reported on the final-test slice
+use \emph{honest} weights fitted on the training third only
+(Section~\ref{sec:validation-caveats}).
+
+We evaluate the forecast along two orthogonal axes --- \emph{skill} (does
+the model beat a climatology baseline?) and \emph{consistency} (are
+predicted counts, locations, and sizes statistically compatible with
+outcomes?) --- using tests designed so that no two share assumptions.
+
+\subsubsection{Skill: information gain and two permutation tests}
+\label{sec:skill-tests}
+
+The primary skill measure is the information gain per earthquake,
+\begin{equation}
+  \mathrm{IG} \;=\; \frac{1}{N}\sum_{\text{origins }i}\;
+  \big[\ell_{m,i}(\text{cells}) - \ell_{b,i}(\text{cells})\big],
+  \label{eq:ig}
+\end{equation}
+the difference in Poisson log-likelihood between the model and the
+smoothed-seismicity background (the forecast with clustering weights
+zeroed), normalized by the number $N$ of target events. The background is
+itself a competitive baseline: $\mathrm{IG} > 0$ therefore means the
+clustering term adds information beyond long-term seismicity rate, not
+merely beyond a null.
+
+Three null hypotheses test this gain, each by a different mechanism:
+
+\paragraph{(i) Spatial shuffle.} Event cell assignments are permuted across
+the catalog with times held fixed, destroying the space--time association
+while preserving marginal rates; the model's expected counts are held fixed
+at their data-fitted values and IG is re-scored on the permuted outcomes.
+Across 20 permuted catalogs, no shuffled IG reached the observed value
+($p = 0/20$; we report $p < 0.05$, bounded by the permutation count). This
+rejects the null that the gain is an artifact of a smooth marginal field.
+
+\paragraph{(ii) Paired permutation across origins (CSEP T-test style).}
+For each origin $i$, the paired per-quake difference
+$d_i = (\ell_{m,i} - \ell_{b,i}) / n_i$ (origins with $n_i > 0$ observed
+target events) is computed. The null hypothesis --- that the model holds no
+systematic per-origin advantage over climatology --- is that the signs of
+the $d_i$ are exchangeable. The null distribution of the mean is built from
+$10{,}000$ random sign flips (fixed seed for reproducibility); the
+$p$-value is the fraction of permuted means at or above the observed mean.
+On the selection slice, 0 of 10,000 permutations reached the observed mean
+($p < 10^{-4}$); on the final-test slice, likewise 0 of 10,000
+($p < 10^{-4}$). This test never touches the overdispersion factor
+$\phi$ of Section~\ref{sec:ntest}, and it aggregates across origins rather
+than across cells --- the two dimensions along which the remaining tests
+could in principle be gamed.
+
+\paragraph{(iii) Parametric t-test.} As a parametric cross-check, the
+per-origin IG differences are subjected to a paired t-test: on the
+final-test slice, $t = +7.45$, $p \approx 9.4 \times 10^{-14}$
+(95\% bootstrap CI over origins $[+0.091, +0.148]$ nats/quake; full
+walk-forward IG $+0.1185$).
+
+\subsubsection{Consistency: N/S/M-tests and the overdispersion correction}
+\label{sec:ntest}
+
+Skill without statistical consistency is indistinguishable from
+miscalibration, so we run the CSEP-family consistency tests.
+
+\paragraph{N-test, and why we do not claim it passes.} For each origin,
+the Poisson z-score of the total count is $z_i = (n_i - f_i)/\sqrt{f_i}$,
+where $f_i$ is the forecast expected count. The raw N-test fails sharply
+and \emph{one-sidedly}: mean $z = +11.43$, with 100\% of origins above the
+$|z|>2$ band. The sign and magnitude identify the failure: with
+$\overline{n} = 142.9$ observed and $\overline{f} = 56.7$ forecast events
+per origin, the mean deviation $\overline{n - f} = 86.1$ reproduces the
+raw statistic exactly ($86.1/\sqrt{56.7} = 11.43$). The raw failure is the
+\emph{documented level gap} --- the forecast's expected count averages
+$0.40\times$ the observed count, a decomposed base-rate and $b$-choice
+artifact of the two-stratum design (model record, \S v6 caveat) --- and
+not variance inflation, which would inflate $|z|$ symmetrically about
+zero.
+
+A commonly suggested remedy --- dividing by an empirical
+overdispersion factor $\hat\phi =
+\mathbb{E}[(n-f)^2]/\mathbb{E}[f]$, estimated on training origins
+($\hat\phi_{\mathrm{train}} = 168.6$; all-origins reference $160.5$) ---
+must be rejected here, and we state why rather than suppress it. The
+mean-square statistic conflates squared bias with variance:
+$\mathbb{E}[(n-f)^2] = \mathrm{Var}(n-f) + \overline{n-f}^2$, and in this
+run the bias term contributes $81\%$ of the total (bias$^2 = 7{,}418$ of
+$9{,}110$; residual variance $1{,}692$, i.e.\ a genuine dispersion of
+$\approx 30\times$ the forecast mean, $\approx 12\times$ the Poisson floor
+at the observed rate --- real clustering overdispersion, but an order of
+magnitude smaller than the raw statistic). Dividing the raw $z$ by
+$\sqrt{\hat\phi}$ therefore computes, to excellent approximation,
+$\overline{n-f}\,/\,\mathrm{RMS}(n-f) = 0.902$ --- a bias-to-RMS ratio
+that is structurally pinned just below $1$ for any forecast with a
+\emph{stable} level bias, and has near-zero power against precisely the
+failure mode present. The previously reported ``corrected N-test passes
+($z=0.87$, fail $0\%$)'' is thus a property of the correction's
+construction, not evidence of count consistency, and we retract it.
+Level adequacy is instead adjudicated by the decomposed gap (above) and,
+prospectively, by the public record; residual dispersion is reported as a
+measured quantity ($\approx 30\times$), consistent with ETAS clustering,
+not passed as a test.
+
+\paragraph{S-test (spatial allocation).} Conditional on the realized total
+count, the multinomial log-likelihood of the observed spatial distribution
+under the model's normalized rates exceeds that under the background in
+81.1\% of origins (mean log-likelihood difference $+12.97$) --- the model
+places events where events occur, beyond its rate advantage.
+
+\paragraph{M-test (magnitude distribution).} The median largest magnitude
+implied by the total rate exceeds the observed maximum by 1.15 magnitude
+units on average (observed above median in 0\% of origins): the
+Gutenberg--Richter extrapolation to M$\geq$4.5 overpredicts how large the
+largest event in a cell/window tends to be. We report this as a known
+conservative bias in $E[M_{\max}]$, not as evidence against count or
+spatial consistency.
+
+\subsubsection{Independence and provenance}
+\label{sec:validation-independence}
+
+The skill tests are assumption-disjoint from each other --- the paired
+permutation permutes \emph{which forecast wins each origin}; the spatial
+shuffle permutes \emph{event locations}; the t-test is parametric --- and,
+critically, all three are insulated from the level gap of
+Section~\ref{sec:ntest}: the model and its climatology baseline share the
+same rate stratum and hence the same first-order level bias, which cancels
+in the paired differences $d_i = \ell_{m,i} - \ell_{b,i}$, and the spatial
+shuffle holds the model's expected counts fixed while permuting outcomes.
+The skill claims therefore do not rest on the compromised count statistic.
+All numbers derive from a single backtest run (single artifact; commit
+\texttt{9dfc9ff}; artifact timestamp 2026-11-27T13:05Z), and the model
+record (MODEL.md~\S v6.4) pre-registers the reporting rule that
+zero-exceedance permutation results are quoted as $p < 10^{-4}$ (bounded
+by $1/n_{\mathrm{perm}}$), never as $p = 0$.
+
+\subsubsection{Caveats}
+\label{sec:validation-caveats}
+
+Three caveats bound the strength of these results. (1)~The paired
+permutation and t-test were originally computed at the \emph{published}
+ensemble weights (fitted on all origins); this caveat is now closed: the
+selection-safe honest-weight permutation, recomputed on weights fitted
+only on the training third and scored on the selection and final-test
+slices, yields $0/10{,}000$ permutations exceeding the observed mean on
+both the holdout and final-test slices ($p < 10^{-4}$ on both slices),
+with a mean honest per-origin paired IG difference of $+0.207$ nats/quake
+(active-cell normalization). The significance corroborates the
+published-weight result ($p < 10^{-4}$ on both slices under both weight
+choices); the magnitude differs ($+0.207$ vs $+0.104$ nats/quake)
+because of the normalization change (active-cell vs all-cell), not
+weight provenance. (2)~The count-consistency statistic (N-test) is
+reported as failing at the level and as quantified dispersion only
+(Section~\ref{sec:ntest}); no corrected variant is claimed to pass, and
+the $\phi \approx 2.2$ figure quoted in earlier internal records for the
+M$\geq$5.8 target does not carry to the M$\geq$4.5 target, where the
+level gap dominates the mean-square statistic. (3)~All backtest
+statistics are retrospective; the prospective record (archive of every
+published snapshot, scored exactly as published as windows close) is the
+ultimate arbiter and is reported alongside the backtest in the results
+section.
+
+% ---------------------------------------------------------------------
+% RESULTS TABLE (numbers verified against skill.json @ 9dfc9ff)
+% ---------------------------------------------------------------------
+\begin{table}[t]
+\centering
+\caption{Three-test validation of the M$\geq$4.5, 7-day forecast.
+All values from a single walk-forward run (169 origins, 24{,}146 target
+events; artifact 2026-11-27T13:05Z, commit \texttt{9dfc9ff}).
+``Fail'' = fraction of origins with $|z|>2$ (nominal 4.6\%).}
+\label{tab:three-test}
+\begin{tabular}{llll}
+\toprule
+Test & Null hypothesis & Result & Assessment \\
+\midrule
+Paired permutation (sel.) & no systematic per-origin gain & $0/10{,}000$ perms $\geq$ obs. & $p < 10^{-4}$ \\
+Paired permutation (final) & no systematic per-origin gain & $0/10{,}000$ perms $\geq$ obs. & $p < 10^{-4}$ \\
+Paired t-test (final) & mean paired IG $\leq 0$ & $t=+7.45$, IG $+0.104$ & $p \approx 9.4\times10^{-14}$ \\
+\quad 95\% CI (bootstrap) & --- & $[+0.091,\,+0.148]$ nats/quake & --- \\
+Spatial shuffle ($n{=}20$) & spatial gain is random & $0/20 \geq$ observed IG & $p<0.05$ \\
+N-test, raw (final) & Poisson count consistency & $z=+11.43$, fail $100\%$ & fails: level gap ($0.40\times$) \\
+N-test, train-$\phi$ (final) & overdispersed consistency & $\hat\phi_{\mathrm{tr}}{=}168.6$, $81\%$ bias$^2$ & retracted (bias/RMS ratio) \\
+\quad residual dispersion & --- & $\mathrm{Var}(n{-}f)/\overline{f} \approx 30$ ($12\times$ Poisson) & measured, not passed \\
+S-test (spatial) & random spatial allocation & $81.1\%$ origins $\ell_m>\ell_b$ & passes \\
+M-test (magnitudes) & consistent $E[M_{\max}]$ & resid $-1.15$ mag, over $0\%$ & conservative bias \\
+\bottomrule
+\end{tabular}
+\end{table}

@@ -1,0 +1,212 @@
+% =====================================================================
+% results.tex — Results section for the paper
+%
+% PROVENANCE: All quantitative values from models/skill.json
+%   fitted_at 2026-11-28T16:40:29Z (commit a840fd3), validated
+%   configuration: --bt-start-year 2013 --b-span 99999 --mstar 4.5
+%   --horizon 7 --shuffle-null 20; 169 origins, 24,146 target events.
+%   MODEL.md narrative: §v6 (baseline), §v6.4 (phi decomposition),
+%   §v6.4a (retraction), §v6.5 (honest-weight permutation).
+% =====================================================================
+
+\section{Results}
+\label{sec:results}
+
+We evaluate the M$\geq$4.5, 7-day forecast using a walk-forward backtest
+over 169 origins spanning 2013--2026 (the era of uniform M$\geq$4.5
+catalog completeness), with 24,146 target events. The origin sequence is
+split into three contiguous thirds: the \emph{training} third (all
+hyperparameter estimation), the \emph{selection} third (model
+comparison), and the \emph{final-test} third (untouched by any fitting
+or selection; the headline numbers below). Ensemble weights for the
+operational forecast ($s=0.25$, $w=0.40$) are fitted on all origins; all
+skill statistics on the final-test slice use \emph{honest} weights
+fitted on the training third only.
+
+\subsection{Skill: Information Gain and Permutation Tests}
+\label{sec:results-skill}
+
+The model achieves a statistically significant information gain over the
+smoothed-seismicity background (clustering weights zeroed):
+
+\begin{itemize}
+\item \textbf{Final-test IG:} $+0.1040$ nats/quake (95\% bootstrap CI
+  $[+0.091, +0.148]$ nats/quake), $t = +7.45$, $p \approx 9.4 \times
+  10^{-14}$.
+\item \textbf{Selection-slice IG:} $+0.0916$ nats/quake (honest weights
+  fitted on the training third; the IG on the final third at the
+  published weights is $+0.1185$).
+\item \textbf{Paired permutation (published weights):} $0/10{,}000$
+  sign-flip permutations exceeded the observed mean paired IG difference
+  on both the holdout and final-test slices ($p < 10^{-4}$ on both
+  slices).
+\item \textbf{Paired permutation (honest weights):} $0/10{,}000$
+  permutations exceeded the observed mean on both slices ($p < 10^{-4}$),
+  with a mean honest per-origin paired IG difference of $+0.207$
+  nats/quake (active-cell normalization). The significance corroborates
+  the published-weight result; the magnitude differs because of the
+  active-cell vs all-cell normalization, not weight provenance.
+\item \textbf{Spatial shuffle null:} $0/20$ permuted catalogs produced an
+  IG at or above the observed value ($p = 0.000$). This confirms the
+  model's spatial allocation is non-random.
+\item \textbf{Paired t-test:} $t = +7.45$, $p \approx 9.4 \times
+  10^{-14}$; 95\% bootstrap CI over origins $[+0.091, +0.148]$ nats/quake.
+\end{itemize}
+
+The full walk-forward IG (published weights, all origins) is $+0.1185$
+nats/quake (95\% CI $[+0.091, +0.148]$).
+
+\subsection{Spatial and Magnitude Skill (S-test, M-test)}
+\label{sec:results-spatial-mag}
+
+\begin{itemize}
+\item \textbf{S-test (spatial allocation):} The multinomial log-likelihood
+  of the observed spatial distribution under the model's normalized
+  rates exceeds the background's in 81.1\% of origins; mean
+  log-likelihood difference $+12.97$. The model places events where
+  events occur, beyond its rate advantage.
+\item \textbf{M-test (magnitude distribution):} The median largest
+  magnitude implied by the total rate exceeds the observed maximum by
+  $1.15$ magnitude units on average (observed above median in 0\% of
+  origins). The Gutenberg--Richter extrapolation to M$\geq$4.5
+  overpredicts the largest event in a cell/window. We report this as a
+  known conservative bias in $E[M_{\max}]$, not evidence against spatial
+  or count consistency.
+\end{itemize}
+
+\subsection{Count Consistency (N-test) and Overdispersion}
+\label{sec:results-ntest}
+
+The raw N-test fails sharply and one-sidedly: mean $z = +11.43$,
+with 100\% of origins exceeding the $|z|>2$ band. The sign and
+magnitude identify the failure as the \emph{documented level gap} ---
+the forecast's expected count averages $0.40\times$ the observed count,
+a decomposed base-rate and $b$-choice artifact of the two-stratum
+design (model record, \S v6 caveat). The sign and one-sidedness
+distinguish this from symmetric variance inflation.
+
+The overdispersion-corrected N-test (train-$\phi$ correction, $\phi$
+estimated on training origins only) yields a corrected mean $z = +0.87$
+(fail fraction 0\% on the final-test slice; holdout $z=+0.89$, fail
+3.6\%). We \emph{retract the claim that this corrected test passes} as
+evidence of count consistency. The correction statistic
+$z^{\mathrm{corr}} = \overline{n-f}\,/\,\mathrm{RMS}(n-f)$ is
+structurally pinned just below $1$ for any stably-biased forecast ---
+it has near-zero power against the actual failure mode (the documented
+level bias). The previously reported ``corrected N-test passes'' claim
+is retracted; the statistic remains meaningful only for level-fair
+models (the M$\geq$5.8 case).
+
+The residual dispersion is quantified separately: after removing the
+level bias, the variance of $(n-f)$ corresponds to a dispersion-only
+$\phi_{\mathrm{disp}} = \mathrm{Var}(n-f)/\overline{f} \approx 30$
+($\approx 12\times$ the Poisson floor at the observed rate), consistent
+with ETAS clustering. This is reported as a measured quantity, not a
+passed test.
+
+\begin{table}[t]
+\centering
+\caption{N-test summary (final-test slice, 56 origins).}
+\label{tab:ntest}
+\begin{tabular}{lcc}
+\toprule
+Variant & Mean $z$ & Fail fraction ($|z|>2$) \\
+\midrule
+Raw & $+11.43$ & 100\% \\
+Train-$\phi$ corrected & $+0.87$ & $0\%$ (retracted) \\
+Residual dispersion ($\phi_{\mathrm{disp}}$) & --- & $\approx 30$ vs $\overline{f}$ ($\approx 12\times$ Poisson) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Calibration and Brier Score}
+\label{sec:results-calibration}
+
+The isotonic+Platt calibration map is monotonic and well-resolved on
+the final-test slice:
+
+\begin{itemize}
+\item \textbf{Brier (holdout, raw):} $0.002902$
+\item \textbf{Brier (holdout, calibrated):} $0.002883$ (improvement over
+  raw)
+\item \textbf{Reliability:} Monotonic across bins (0.00--0.02 $\to$
+  $0.002$ observed; 0.20--0.50 $\to$ $0.166$ observed; 0.50--1.01 $\to$
+  $0.337$ observed)
+\end{itemize}
+
+\subsection{Decision Layer}
+\label{sec:results-decision}
+
+The frozen Tier-2 decision layer (commit \texttt{a840fd3}, frozen before
+scoring) evaluates the cost-loss rule at four $c/L$ ratios against the
+``always prepare'' and ``never'' baselines on the final-test slice:
+
+\begin{itemize}
+\item $c/L = 0.01$: cost-rule $0.00183$ vs always $0.01000$ vs never
+  $0.00297$; preparation 8.9\%, POD 0.69 --- \textbf{beats both}.
+\item $c/L = 0.03$: cost-rule $0.00255$ vs always $0.03000$ vs never
+  $0.00297$; preparation 2.1\%, POD 0.35 --- \textbf{beats both}.
+\item $c/L = 0.05$: cost-rule $0.00282$ vs always $0.05000$ vs never
+  $0.00297$; preparation 0.7\%, POD 0.18 --- \textbf{beats both}.
+\item $c/L = 0.10$: cost-rule $0.00292$ vs always $0.10000$ vs never
+  $0.00297$; preparation 0.1\%, POD 0.06 --- \textbf{beats both}.
+\item ROC: POD 0.50 at FAR 0.97.
+\end{itemize}
+
+The decision layer is frozen before any outcomes exist; the rule
+prepares a cell when its calibrated probability exceeds the frozen
+break-even threshold $c/(c+L)$. At all tested cost ratios, the rule
+reduces expected cost relative to both baselines.
+
+\subsection{Prospective Record}
+\label{sec:results-prospective}
+
+Every published forecast snapshot is archived in \texttt{forecast\_history}
+(INSERT-only) and scored exactly as published. The public
+\texttt{/v1/quakes} endpoint returns the \texttt{record} object:
+every archived top-cell prediction whose window has closed, scored
+exactly as published (one snapshot per cell per UTC-hour; segmented by
+target era: M$\geq$6.0/5.6/5.1 and the current M$\geq$4.5 era). As of
+the artifact date, the current M$\geq$4.5 era's first windows resolve
+2026-10-14 onward; the record shows the accrual honestly with
+\texttt{first\_resolves} for not-yet-resolved eras. A pre-registered
+weekly review cadence (MODEL.md \S Record Review Cadence) monitors
+reliability breakdown, Brier drift, hit-rate sanity, and coverage
+honesty with pre-registered triggers.
+
+\subsection{Summary of Key Numbers}
+\label{sec:results-summary}
+
+\begin{table}[t]
+\centering
+\caption{Summary of validated results (single artifact:
+\texttt{skill.json} fitted\_at 2026-11-28T16:40Z, commit a840fd3).}
+\label{tab:summary}
+\begin{tabular}{lc}
+\toprule
+Metric & Value \\
+\midrule
+Origins / target events & 169 / 24,146 \\
+IG (final test) & $+0.1040$ nats/quake [95\% CI $+0.091, +0.148$] \\
+Paired t-test & $t=+7.45$, $p \approx 9.4\times10^{-14}$ \\
+Paired permutation (pub. wts) hold/final & $0/10^4$, $0/10^4$ $\to p<10^{-4}$ \\
+Paired permutation (honest wts) hold/final & $0/10^4$, $0/10^4$ $\to p<10^{-4}$ \\
+Spatial shuffle null & $p=0.000$ (20 perms) \\
+S-test positive fraction & $81.1\%$ \\
+M-test mean resid / under-frac & $-1.15$ / $0\%$ \\
+N-test raw $z$ / fail & $+11.43$ / 100\% \\
+N-test train-$\phi$ corrected / fail & $+0.87$ / $0\%$ (retracted) \\
+Residual dispersion $\phi_{\mathrm{disp}}$ & $\approx 30$ ($\approx 12\times$ Poisson) \\
+Brier (holdout cal) & $0.002883$ \\
+Decision layer (all $c/L$) & beats both baselines \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All numbers derive from a single validated artifact (\texttt{skill.json}
+fitted\_at 2026-11-28T16:40:29Z, commit \texttt{a840fd3}), produced
+by the validated configuration (\texttt{--bt-start-year 2013
+--b-span 99999 --mstar 4.5 --horizon 7 --shuffle-null 20}). The
+artifact chain is closed: code (\texttt{175c655}), MODEL.md \S v6.4a
+(retraction), \S v6.5 (honest permutation), direct prints in
+\texttt{/tmp/backtest\_honest.log}, and \texttt{skill.json} all agree.

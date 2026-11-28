@@ -1,0 +1,39 @@
+% =====================================================================
+% appendix_model.tex — Model specification details
+% =====================================================================
+
+\section{Model Specification}
+\label{app:model}
+
+\subsection{Two-Stratum ETAS-MLE}
+The forecast uses a temporal ETAS point process fit by MLE (Nelder-Mead):
+\begin{equation}
+  \lambda(t) = \mu + \sum_{t_i < t} \frac{K e^{\alpha(m_i - m_c)}}{(t - t_i + c)^p}
+\end{equation}
+with $\mu$ (background rate), $K$, $\alpha$, $c$, $p$ fit on the recent
+3-year window of the M$\geq$5.5 stratum. The M$\geq$4.5 target is
+obtained via GR extrapolation $p_{ge} = 10^{-b(m^* - m_c)}$ with $b$
+from the modern-era window ($\geq$2010). Per-region $b$ and $M_c$
+(MAXC) are used where data permit.
+
+\subsection{Spatial and Ensemble Components}
+\begin{itemize}
+\item \textbf{Background:} Gaussian KDE (bandwidth 75 km) of M$\geq$5.5
+  seismicity, with plate-boundary floor (50\% of mean rate within 150 km)
+  and GPS strain-rate floor (Kreemer GSRM).
+\item \textbf{Triggering:} Isotropic Gaussian kernel (30 km) with
+  anisotropy (ratio 2.5) along fault strike for subduction zones.
+\item \textbf{Ensemble:} $\lambda_{\mathrm{ens}} = \lambda_{\mathrm{bg}} +
+  s \lambda_{\mathrm{clust}} + w \lambda_{\mathrm{rec}}$ where
+  $\lambda_{\mathrm{rec}}$ is 90-day adaptive background (50 km bandwidth,
+  exponential recency decay $\tau=30$ days). Weights $s=0.25$ (ETAS),
+  $w=0.40$ (recent) fitted by IG proxy on training third.
+\item \textbf{Calibration:} Isotonic (pool-adjacent-violators, EB-pooled
+  $n/(n+20)$ toward global) + Platt tail extension for top bin.
+\end{itemize}
+
+\subsection{Target and Verification}
+M$\geq$4.5, 7-day horizon, 1.0-degree grid (0.5-degree refinement within
+150 km of plate boundaries). Probabilities calibrated via isotonic map.
+
+\endinput

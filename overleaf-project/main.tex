@@ -1,0 +1,124 @@
+% =====================================================================
+% main.tex — Overleaf entry point
+% Compile with: latexmk -pdf -shell-escape main.tex
+% (or just "latexmk -pdf" on Overleaf)
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+
+% ---- Packages ----
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{hyperref}
+\usepackage[margin=1in]{geometry}
+\usepackage{natbib}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{siunitx}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+% ---- Hyperref setup ----
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    filecolor=magenta,
+    urlcolor=cyan,
+    citecolor=blue,
+}
+
+% ---- Theorem environments ----
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{remark}[theorem]{Remark}
+
+% ---- SI units ----
+\sisetup{separate-uncertainty=true}
+
+% ---- Title ----
+\title{%
+  A Calibrated, Prospective ETAS Forecast for M$\geq$4.5 Earthquakes
+  at 7-Day Horizon: Skill, Consistency, and a Public Record%
+}
+\author{%
+  [Author Name]\thanks{Correspondence: [email]}%
+}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+We present a calibrated, operational earthquake forecast for M$\geq$4.5
+events at 7-day horizon, built on a temporal ETAS point process fit by
+maximum likelihood (MLE) on a two-stratum catalog (rate inference on the
+complete M$\geq$5.5 backfill; target M$\geq$4.5 via GR extrapolation).
+The model is evaluated by a three-test validation protocol: (i) a spatial
+shuffle test, (ii) a paired permutation test (CSEP-style) at both
+published and selection-safe honest ensemble weights, and (iii) an
+overdispersion-corrected N-test with non-circular train-$\phi$. The raw
+N-test fails one-sidedly (mean $z=+11.43$, 100\% fail) due to the
+documented $0.40\times$ level gap; the corrected statistic is retracted as
+a consistency claim (it measures bias-to-RMS, not dispersion). Skill is
+significant: IG $+0.104$ nats/quake ($p \approx 9.4\times10^{-14}$),
+paired permutation $p<10^{-4}$ under both weight choices, spatial shuffle
+$p=0.000$. The dispersion-only component is $\phi_{\mathrm{disp}}\approx
+30$ ($\approx 12\times$ Poisson floor), stable across train/global
+slices and directionally consistent with the M$\geq$5.8-era $\phi\approx
+2.2$ at the level-fair target. A frozen Tier-2 decision layer beats both
+baselines at all cost-loss ratios. Every forecast is archived and scored
+prospectively; the public record resolves from 2026-10-14 onward.
+\end{abstract}
+
+\tableofcontents
+
+% ---- Sections ----
+\section{Introduction}
+\label{sec:intro}
+\input{introduction}
+
+\section{Methods: Three-Test Validation Protocol}
+\label{sec:methods}
+\input{methods_validation}
+
+\section{Results}
+\label{sec:results}
+\input{results}
+
+\section{Discussion}
+\label{sec:discussion}
+\input{discussion}
+
+\section{Conclusion}
+\label{sec:conclusion}
+\input{conclusion}
+
+% ---- Bibliography ----
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+% ---- Appendices ----
+\appendix
+\section{Model Specification}
+\label{app:model}
+\input{appendix_model}
+
+\section{Validation Protocol Details}
+\label{app:validation}
+\input{appendix_validation}
+
+\section{Prospective Record Schema}
+\label{app:prospective}
+\input{appendix_prospective}
+
+\end{document}

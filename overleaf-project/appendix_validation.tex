@@ -1,0 +1,44 @@
+% =====================================================================
+% appendix_validation.tex — Validation protocol details
+% =====================================================================
+
+\section{Validation Protocol Details}
+\label{app:validation}
+
+\subsection{Walk-Forward Design}
+Origins spaced 30 days apart over 2013--2026 (uniform M$\geq$4.5
+completeness era). 169 origins, 24,146 target events. Three-way split:
+first third (training, all fitting), middle third (selection, model
+comparison), final third (untouched, headline numbers). Ensemble
+weights for live forecast fitted on all origins; honest evaluation
+uses weights fit on training third only.
+
+\subsection{Information Gain}
+Per-quake IG: $(\ell_m - \ell_b) / N$ where $\ell$ is Poisson
+log-likelihood of model vs background. Bootstrap 95\% CI over origins
+(500 resamples).
+
+\subsection{Paired Permutation Test}
+Per-origin paired IG difference $d_i = (\ell_{m,i} - \ell_{b,i}) / n_i$
+(active cells for honest, all cells for published). Null: random sign
+flips across origins ($10,000$ permutations, seed 12345). $p$-value:
+fraction of permuted means $\geq$ observed mean.
+
+\subsection{Spatial Shuffle Null}
+Event cell assignments permuted within each origin (times fixed); model
+expected counts fixed; IG re-scored. $20$ permutations; $p$-value:
+fraction of shuffled IG $\geq$ observed IG.
+
+\subsection{N-Test and Overdispersion}
+Per-origin $z_i = (n_i - f_i) / \sqrt{f_i}$. Train-$\phi$:
+$\phi_{\mathrm{train}} = \frac{1}{N_{\mathrm{tr}}}\sum_{i\in\mathrm{train}}
+(n_i - f_i)^2 / \overline{f}_{\mathrm{tr}}$. Corrected $z = z /
+\sqrt{\phi_{\mathrm{train}}}$. Applied to holdout and final slices.
+Global $\phi$ also reported for reference.
+
+\subsection{S-Test and M-Test}
+S-test: conditional multinomial LL of observed spatial counts under
+model vs background normalized rates. M-test: median largest magnitude
+from GR vs observed max; residual = obs\_max - med\_max.
+
+\endinput
