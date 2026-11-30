@@ -1,7 +1,7 @@
 # Earthquake prediction — phased bring-up roadmap
 
-Four phases. Phase 1–2 are local (dev machine), Phase 3 reuses the radar's
-Phase 3 reuses the existing hosting pattern, Phase 4 wires it into the downstream app.
+Four phases. Phase 1–2 are local (dev machine), Phase 3 reuses the existing
+hosting pattern, Phase 4 wires it into the downstream app.
 
 ## Phase 1 — local ingestion + feature store  ← next up
 
