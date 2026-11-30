@@ -32,3 +32,8 @@ forecast of M≥4.5 earthquakes at a 7-day horizon.
 
 This is a forecast, not an earthquake-prediction system — see the paper's
 Discussion for an explicit statement of what it is and is not.
+
+## License
+
+Code and supporting materials in this repo: CC BY-NC-SA 4.0 (see `LICENSE`).
+The preprint itself (Zenodo DOI above) is separately licensed CC BY 4.0.
