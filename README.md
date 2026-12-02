@@ -5,6 +5,8 @@ forecast of M≥4.5 earthquakes at a 7-day horizon.
 
 **Preprint (Zenodo, citable DOI):** https://doi.org/10.5281/zenodo.24646767
 
+**Prospective forecast archive dataset (Zenodo, citable DOI):** https://doi.org/10.5281/zenodo.24732358
+
 ## Contents
 
 - `models/forecast.py` — ETAS-MLE model, backtest, and validation protocol

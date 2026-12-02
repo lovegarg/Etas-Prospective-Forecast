@@ -115,10 +115,11 @@ def compare_fields(bib_entry, crossref_data):
     bib_authors = get_field(bib_entry, 'author', '')
     cf_authors = crossref_data.get('author', [])
     if bib_authors and cf_authors:
-        if ' and ' in bib_authors:
-            bib_first = normalize(bib_authors.split(' and ')[0].split(',')[-1].strip())
+        first_author = bib_authors.split(' and ')[0] if ' and ' in bib_authors else bib_authors
+        if ',' in first_author:
+            bib_first = normalize(first_author.split(',')[0].strip())
         else:
-            bib_first = normalize(bib_authors.split(',')[-1].strip())
+            bib_first = normalize(first_author.strip().split()[-1])
         cf_first = normalize(cf_authors[0].get('family', '') if cf_authors else '')
         if bib_first and cf_first and bib_first != cf_first:
             mismatches.append(
