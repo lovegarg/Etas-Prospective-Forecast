@@ -2,9 +2,6 @@
 % discussion.tex — Discussion section
 % =====================================================================
 
-\section{Discussion}
-\label{sec:discussion}
-
 \subsection{What this is and is not}
 This work is a calibrated, prospective ETAS-MLE forecast for
 $M\ge4.5$ at 7-day horizon with a public record and a closed artifact
@@ -83,6 +80,7 @@ boundaries) may smooth over structure in these areas.
 frozen and tested on the backtest only; its prospective behavior is
 untested.
 \item \textbf{No SLA / single-box deployment:} The API runs on a single
+OCI instance (2 cores / 11 GB); there is no service-level agreement,
 no failover, no geographic redundancy.
 \item \textbf{Catalog dependence:} Results are tied to the specific
 catalog construction (ISC-GEM \citep{storchak2013isc} +
